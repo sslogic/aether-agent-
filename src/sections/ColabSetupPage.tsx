@@ -138,6 +138,9 @@ export function ColabSetupPage({
   const [selectedModel, setSelectedModel] = useState<ColabCatalogModel | null>(COLAB_MODEL_CATALOG[0]);
   const [presets, setPresets] = useState<Record<string, { modelId: string; name: string; endpoint: string }>>({});
   const [colabUrl, setColabUrl] = useState('');
+  const [ngrokToken, setNgrokToken] = useState('');
+  const [ngrokDomain, setNgrokDomain] = useState('');
+  const [copiedKey, setCopiedKey] = useState('');
   const [online, setOnline] = useState(false);
   const [showColab, setShowColab] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -151,6 +154,8 @@ export function ColabSetupPage({
     apiGet<any>('/setup/config')
       .then((c) => {
         if (c?.colabUrl) setColabUrl(c.colabUrl);
+        if (c?.ngrokToken) setNgrokToken(c.ngrokToken);
+        if (c?.ngrokDomain) setNgrokDomain(c.ngrokDomain);
       })
       .catch(() => {});
     apiGet<any>('/store/colab_presets')
@@ -307,9 +312,40 @@ export function ColabSetupPage({
             </div>
           </div>
           {statusMsg && <p style={{ margin: '0 0 8px', fontSize: 13, color: '#93c5fd' }}>{statusMsg}</p>}
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+            <button
+              className="btn"
+              onClick={() => {
+                navigator.clipboard.writeText(ngrokToken);
+                setCopiedKey('token');
+              }}
+              disabled={!ngrokToken}
+            >
+              {copiedKey === 'token' ? '✓ Copied Token' : 'Copy ngrok Authtoken'}
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                navigator.clipboard.writeText(ngrokDomain);
+                setCopiedKey('domain');
+              }}
+              disabled={!ngrokDomain}
+            >
+              {copiedKey === 'domain' ? '✓ Copied Domain' : `Copy Domain (${ngrokDomain || 'not set'})`}
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                navigator.clipboard.writeText(selectedModel?.id || '');
+                setCopiedKey('model');
+              }}
+            >
+              {copiedKey === 'model' ? '✓ Copied Model' : `Copy Model (${selectedModel?.id})`}
+            </button>
+          </div>
           <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
             <li>In the Google Colab tab that just opened, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
-            <li>Enter your ngrok token/domain and model (<code>{selectedModel?.id}</code>), then click <strong>Runtime → Run all</strong> (or the <strong>Play ▶</strong> button).</li>
+            <li>Use the 3 Copy buttons above to paste your saved values into the Colab form boxes, then click <strong>Play ▶</strong>.</li>
             <li>Aether is checking <code>{colabUrl || 'your Colab URL (set in Setup Wizard)'}</code> every 3 seconds and will switch to <strong>● Model Online</strong> automatically once Colab finishes booting.</li>
           </ol>
         </div>
