@@ -439,11 +439,18 @@ export function ColabSetupPage({
               {copiedKey === 'model' ? '✓ Copied Model' : `Copy Model (${selectedModel?.id})`}
             </button>
           </div>
-          <ol style={{ margin: '0 0 10px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
-            <li>In Google Colab below, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
-            <li>Click <strong>Play ▶</strong> (or use <strong>File → Upload notebook</strong> with your auto-saved pre-filled <code>.ipynb</code>).</li>
-            <li>Aether is checking <code>{colabUrl || 'your Colab URL (set in Setup Wizard)'}</code> every 3 seconds and will switch to <strong>● Model Online</strong> automatically once Colab finishes booting.</li>
-          </ol>
+          {colabDriveUrl.trim() ? (
+            <ol style={{ margin: '0 0 10px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
+              <li>In Google Colab below, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
+              <li>Click <strong>Play ▶</strong> — Aether will switch to <strong>● Model Online</strong> automatically once Colab finishes booting.</li>
+            </ol>
+          ) : (
+            <ol style={{ margin: '0 0 10px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
+              <li><strong>First-time only:</strong> In Colab below, click <strong>File → Upload notebook</strong> and pick your auto-saved pre-filled file: <code>{savedNotebookPath || 'colab_local\\Aether_Colab_coding.ipynb'}</code>.</li>
+              <li>Click <strong>Copy to Drive</strong>, then paste that new Drive URL into <strong>My Saved Colab Drive Link</strong> above and click <strong>Save Drive Link</strong> (every time after this, you just hit Play ▶).</li>
+              <li>Click <strong>Runtime → Change runtime type → T4/L4 GPU → Save</strong>, then click <strong>Play ▶</strong>.</li>
+            </ol>
+          )}
           <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
             <webview
               ref={webviewRef}
