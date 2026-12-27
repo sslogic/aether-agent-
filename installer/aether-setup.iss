@@ -65,7 +65,7 @@ var
 
 procedure InitializeWizard;
 begin
-  DepsPage := CreateInputOptionWizardPage(
+  DepsPage := CreateInputOptionPage(
     wpSelectDir,
     'Isolated Runtime Dependencies',
     'Aether needs Python for local image, video, and facial recognition engines.',
@@ -77,7 +77,7 @@ begin
   DepsPage.Add('No — Do not search my PC; download an isolated Python runtime directly into the Aether folder');
   DepsPage.SelectedValueIndex := 0;
 
-  DavPage := CreateInputFileWizardPage(
+  DavPage := CreateInputFilePage(
     DepsPage.ID,
     'Import Previous Setup Archive (Optional)',
     'Skip manual setup if you have an aetheragentData.dav file from a previous install.',
