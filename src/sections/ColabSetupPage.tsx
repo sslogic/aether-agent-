@@ -235,8 +235,15 @@ export function ColabSetupPage({
     await apiPost('/store/colab_presets', nextPresets);
 
     setShowColab(true);
+    // Open Colab directly in the user's real browser (where they are already signed in to Google)
+    const electron = (window as any).aetherElectron;
+    if (electron?.openExternal) {
+      electron.openExternal(COLAB_NOTEBOOK_URL);
+    } else {
+      window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
+    }
     setStatusMsg(
-      `Assigned "${model.name}" to [${model.targetSections.join(', ')}] and saved as your Colab ${purposeKey} preset. In Colab below: 1) Runtime → Change runtime type → GPU, 2) Runtime → Run all.`
+      `Opened Google Colab in your browser for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
     );
   }
 
@@ -270,6 +277,38 @@ export function ColabSetupPage({
           </div>
         )}
       </div>
+
+      {/* Active Colab Launch Banner (shown AT THE TOP when Run Colab Server is clicked) */}
+      {showColab && (
+        <div className="card" style={{ border: online ? '1px solid #22c55e' : '1px solid #3b82f6' }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+            <div className="card-title" style={{ margin: 0 }}>
+              <Sparkles size={16} /> Launching on Google Colab — {selectedModel?.name}
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              <span className={`badge ${online ? 'badge-green' : 'badge-amber'}`}>
+                {online ? <><CheckCircle2 size={12} /> Model Online</> : 'Waiting for Colab to start...'}
+              </span>
+              <button
+                className="btn"
+                onClick={() => {
+                  const electron = (window as any).aetherElectron;
+                  if (electron?.openExternal) electron.openExternal(COLAB_NOTEBOOK_URL);
+                  else window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
+                }}
+              >
+                <ExternalLink size={13} /> Re-open Colab in Browser
+              </button>
+            </div>
+          </div>
+          {statusMsg && <p style={{ margin: '0 0 8px', fontSize: 13, color: '#93c5fd' }}>{statusMsg}</p>}
+          <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
+            <li>In the Google Colab tab that just opened, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
+            <li>Enter your ngrok token/domain and model (<code>{selectedModel?.id}</code>), then click <strong>Runtime → Run all</strong> (or the <strong>Play ▶</strong> button).</li>
+            <li>Aether is checking <code>{colabUrl || 'your Colab URL (set in Setup Wizard)'}</code> every 3 seconds and will switch to <strong>● Model Online</strong> automatically once Colab finishes booting.</li>
+          </ol>
+        </div>
+      )}
 
       {/* Search & Filters */}
       <div className="card">
@@ -360,32 +399,6 @@ export function ColabSetupPage({
           })}
         </div>
       </div>
-
-      {/* Embedded Colab Runner */}
-      {showColab && (
-        <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <div className="card-title" style={{ margin: 0 }}>
-              <Sparkles size={16} /> Google Colab Server — {selectedModel?.name}
-            </div>
-            <div className="row" style={{ gap: 8 }}>
-              <span className={`badge ${online ? 'badge-green' : 'badge-amber'}`}>
-                {online ? <><CheckCircle2 size={12} /> Model Online</> : 'Waiting for Colab...'}
-              </span>
-              <button
-                className="btn"
-                onClick={() => (window as any).aetherElectron?.openExternal?.(COLAB_NOTEBOOK_URL)}
-              >
-                <ExternalLink size={13} /> Open in Browser
-              </button>
-            </div>
-          </div>
-          {statusMsg && <p style={{ margin: '0 0 10px', fontSize: 13, color: '#93c5fd' }}>{statusMsg}</p>}
-          <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
-            <webview ref={webviewRef} src={COLAB_NOTEBOOK_URL} style={{ width: '100%', height: 500 }} />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
