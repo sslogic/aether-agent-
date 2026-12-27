@@ -266,20 +266,11 @@ export function ColabSetupPage({
   async function runColabServerForModel(model: ColabCatalogModel) {
     setSelectedModel(model);
     setShowColab(true);
-    const targetUrl = colabDriveUrl.trim() || COLAB_NOTEBOOK_URL;
     setStatusMsg(
       colabDriveUrl.trim()
-        ? `Opened your saved Google Drive Colab notebook for "${model.name}" — just click Play (▶)!`
-        : `Auto-saved pre-filled .ipynb & opened Google Colab for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
+        ? `Loaded your saved Google Drive Colab notebook for "${model.name}" below — just click Play (▶)!`
+        : `Auto-saved pre-filled .ipynb & loaded Google Colab below for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
     );
-
-    // Open saved Drive notebook (if configured) or GitHub Colab immediately
-    const electron = (window as any).aetherElectron;
-    if (electron?.openExternal) {
-      electron.openExternal(targetUrl).catch(() => {});
-    } else {
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
-    }
 
     // Auto-save pre-filled .ipynb locally into <InstallDir>\colab_local\
     apiPost<{ ok: boolean; path: string }>('/colab/save-notebook', {
@@ -448,11 +439,18 @@ export function ColabSetupPage({
               {copiedKey === 'model' ? '✓ Copied Model' : `Copy Model (${selectedModel?.id})`}
             </button>
           </div>
-          <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
-            <li>In the Google Colab tab that just opened, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
-            <li>Use the 3 Copy buttons above to paste your saved values into the Colab form boxes, then click <strong>Play ▶</strong>.</li>
+          <ol style={{ margin: '0 0 10px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
+            <li>In Google Colab below, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
+            <li>Click <strong>Play ▶</strong> (or use <strong>File → Upload notebook</strong> with your auto-saved pre-filled <code>.ipynb</code>).</li>
             <li>Aether is checking <code>{colabUrl || 'your Colab URL (set in Setup Wizard)'}</code> every 3 seconds and will switch to <strong>● Model Online</strong> automatically once Colab finishes booting.</li>
           </ol>
+          <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
+            <webview
+              ref={webviewRef}
+              src={colabDriveUrl.trim() || COLAB_NOTEBOOK_URL}
+              style={{ width: '100%', height: 540 }}
+            />
+          </div>
         </div>
       )}
 
