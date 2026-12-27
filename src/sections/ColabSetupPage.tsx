@@ -257,6 +257,67 @@ export function ColabSetupPage({
     }
   }
 
+  function downloadPrefilledNotebook() {
+    const modelId = selectedModel?.id || '';
+    const nb = {
+      nbformat: 4,
+      nbformat_minor: 0,
+      metadata: {
+        colab: { provenance: [], gpuType: 'T4' },
+        kernelspec: { name: 'python3', display_name: 'Python 3' },
+        accelerator: 'GPU',
+      },
+      cells: [
+        {
+          cell_type: 'code',
+          execution_count: null,
+          metadata: { cellView: 'form' },
+          outputs: [],
+          source: [
+            '#@title Aether Colab GPU { display-mode: "form" }\n',
+            `NGROK_AUTHTOKEN = ${JSON.stringify(ngrokToken)} #@param {type:"string"}\n`,
+            `NGROK_STATIC_DOMAIN = ${JSON.stringify(ngrokDomain)} #@param {type:"string"}\n`,
+            `MODEL_NAME = ${JSON.stringify(modelId)} #@param {type:"string"}\n`,
+            '\n',
+            'import os, shutil, subprocess, time, requests\n',
+            'if not shutil.which("ollama"):\n',
+            '    subprocess.run("apt-get -qq update && apt-get -qq install -y zstd pciutils", shell=True, check=False)\n',
+            '    subprocess.run("curl -fsSL https://ollama.com/install.sh | sh", shell=True, check=True)\n',
+            'subprocess.run(["pip", "install", "-q", "pyngrok"], check=True)\n',
+            'os.environ["OLLAMA_HOST"] = "0.0.0.0:11434"\n',
+            'try:\n',
+            '    requests.get("http://127.0.0.1:11434", timeout=2)\n',
+            'except Exception:\n',
+            '    with open("/tmp/ollama.log", "w") as log:\n',
+            '        subprocess.Popen(["ollama", "serve"], stdout=log, stderr=log)\n',
+            '    for _ in range(20):\n',
+            '        try:\n',
+            '            if requests.get("http://127.0.0.1:11434", timeout=2).status_code == 200: break\n',
+            '        except Exception: time.sleep(1)\n',
+            'if MODEL_NAME.strip():\n',
+            '    subprocess.run(["ollama", "pull", MODEL_NAME.strip()], check=True)\n',
+            'from pyngrok import ngrok\n',
+            'ngrok.set_auth_token(NGROK_AUTHTOKEN.strip())\n',
+            'ngrok.kill()\n',
+            'opts = {"addr": 11434, "proto": "http"}\n',
+            'if NGROK_STATIC_DOMAIN.strip():\n',
+            '    opts["domain"] = NGROK_STATIC_DOMAIN.strip().replace("https://", "").replace("http://", "").split("/")[0]\n',
+            'tunnel = ngrok.connect(**opts)\n',
+            'print(tunnel.public_url)\n',
+            'while True: time.sleep(60)\n',
+          ],
+        },
+      ],
+    };
+    const blob = new Blob([JSON.stringify(nb, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Aether_Colab_${(selectedModel?.type || 'gpu').replace(/[^a-z0-9]/gi, '_')}.ipynb`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Header & Live Online Status */}
@@ -313,6 +374,9 @@ export function ColabSetupPage({
           </div>
           {statusMsg && <p style={{ margin: '0 0 8px', fontSize: 13, color: '#93c5fd' }}>{statusMsg}</p>}
           <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+            <button className="btn btn-primary" onClick={downloadPrefilledNotebook}>
+              Download Pre-Filled .ipynb (Zero Copy-Paste)
+            </button>
             <button
               className="btn"
               onClick={() => {
