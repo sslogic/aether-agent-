@@ -368,20 +368,25 @@ app.post('/api/store/:collection', (req, res) => {
 
 // Setup Archive (aetheragentData.dav) & External Service Configuration
 app.get('/api/setup/config', (_req, res) => {
-  const cfg = readJson('setup_config', {
-    setupCompleted: false,
-    apiBaseUrl: '',
-    apiKey: '',
-    apiModel: '',
-    hfToken: '',
-    colabUrl: '',
-    ngrokToken: '',
-    ngrokDomain: '',
-    cloudflareUrl: '',
-    searchApiKey: '',
-  });
+  const cfg = readJson('setup_config', {});
+  const colabSecrets = readJson('.colab_secrets', {});
+  const llamaCfg = readJson('llama_config', {});
+  const inferredColabUrl =
+    cfg.colabUrl ||
+    (colabSecrets.ngrokDomain ? `https://${colabSecrets.ngrokDomain}` : '') ||
+    (/ngrok|trycloudflare/i.test(llamaCfg.endpoint || '') ? llamaCfg.endpoint.replace(/\/v1\/?$/, '') : '');
+
   res.json({
-    ...cfg,
+    setupCompleted: Boolean(cfg.setupCompleted),
+    apiBaseUrl: cfg.apiBaseUrl || '',
+    apiKey: cfg.apiKey || '',
+    apiModel: cfg.apiModel || '',
+    hfToken: cfg.hfToken || colabSecrets.hfToken || '',
+    colabUrl: inferredColabUrl,
+    ngrokToken: cfg.ngrokToken || colabSecrets.ngrokToken || '',
+    ngrokDomain: cfg.ngrokDomain || colabSecrets.ngrokDomain || '',
+    cloudflareUrl: cfg.cloudflareUrl || '',
+    searchApiKey: cfg.searchApiKey || '',
     aetherHome: AETHER_HOME,
     pythonExe: getPythonExe(),
     modelsDir: MODELS_DIR,
