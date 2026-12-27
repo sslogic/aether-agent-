@@ -203,48 +203,53 @@ export function ColabSetupPage({
 
   async function runColabServerForModel(model: ColabCatalogModel) {
     setSelectedModel(model);
+    setShowColab(true);
+    setStatusMsg(
+      `Opened Google Colab in your browser for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
+    );
+
+    // Open Colab immediately in the user's real browser before any async saves
+    const electron = (window as any).aetherElectron;
+    if (electron?.openExternal) {
+      electron.openExternal(COLAB_NOTEBOOK_URL).catch(() => {});
+    } else {
+      window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
+    }
+
     const endpoint = colabUrl
       ? colabUrl.replace(/\/$/, '').endsWith('/v1')
         ? colabUrl.replace(/\/$/, '')
         : `${colabUrl.replace(/\/$/, '')}/v1`
       : 'https://your-colab-domain.ngrok-free.dev/v1';
 
-    // Route ONLY to compatible sections for this model's purpose
-    const updatedSections: SectionModelMap = { ...sectionModels };
-    for (const sec of model.targetSections) {
-      updatedSections[sec] = {
-        provider: 'colab-ollama',
-        endpoint,
-        model: model.id,
+    try {
+      // Route ONLY to compatible sections for this model's purpose
+      const updatedSections: SectionModelMap = { ...sectionModels };
+      for (const sec of model.targetSections) {
+        updatedSections[sec] = {
+          provider: 'colab-ollama',
+          endpoint,
+          model: model.id,
+        };
+      }
+      await onSaveSectionModels(updatedSections);
+
+      // Save as a preconfigured Colab preset for this purpose
+      const purposeKey =
+        model.type === 'text-to-image' || model.type === 'image-to-image'
+          ? 'image'
+          : model.type === 'image-to-video'
+            ? 'video'
+            : model.type;
+      const nextPresets = {
+        ...presets,
+        [purposeKey]: { modelId: model.id, name: model.name, endpoint },
       };
+      setPresets(nextPresets);
+      await apiPost('/store/colab_presets', nextPresets);
+    } catch (err: any) {
+      setStatusMsg(`Opened Colab, but could not save preset: ${err?.message || err}`);
     }
-    await onSaveSectionModels(updatedSections);
-
-    // Save as a preconfigured Colab preset for this purpose
-    const purposeKey =
-      model.type === 'text-to-image' || model.type === 'image-to-image'
-        ? 'image'
-        : model.type === 'image-to-video'
-          ? 'video'
-          : model.type;
-    const nextPresets = {
-      ...presets,
-      [purposeKey]: { modelId: model.id, name: model.name, endpoint },
-    };
-    setPresets(nextPresets);
-    await apiPost('/store/colab_presets', nextPresets);
-
-    setShowColab(true);
-    // Open Colab directly in the user's real browser (where they are already signed in to Google)
-    const electron = (window as any).aetherElectron;
-    if (electron?.openExternal) {
-      electron.openExternal(COLAB_NOTEBOOK_URL);
-    } else {
-      window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
-    }
-    setStatusMsg(
-      `Opened Google Colab in your browser for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
-    );
   }
 
   return (
