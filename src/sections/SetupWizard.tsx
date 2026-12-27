@@ -279,7 +279,7 @@ export function SetupWizardSection({
           <input
             className="input"
             style={{ flex: 1 }}
-            placeholder="Paste your Colab public URL (https://....ngrok-free.dev or trycloudflare.com)"
+            placeholder="Paste your Colab ngrok URL (https://....ngrok-free.dev)"
             value={cfg.colabUrl}
             onChange={(e) => setCfg({ ...cfg, colabUrl: e.target.value })}
           />
@@ -290,17 +290,17 @@ export function SetupWizardSection({
         {testResults.colab && <p style={{ margin: '6px 0 0', fontSize: 12 }}>{testResults.colab}</p>}
       </div>
 
-      {/* Service 3: ngrok / Cloudflare Tunnel */}
+      {/* Service 3: Free ngrok Tunnel */}
       <div className="card" style={focusService === 'tunnel' ? { border: '1px solid #3b82f6' } : undefined}>
-        <div className="card-title">3. ngrok / Cloudflare Tunnel (Static Colab Link) — Optional</div>
+        <div className="card-title">3. Free ngrok Tunnel (Static Colab Link) — Optional</div>
         <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
           <strong>Why do I need this?</strong> Colab runs in Google's cloud and doesn't have a permanent address. A free
-          ngrok or Cloudflare Tunnel creates a secure bridge between your Colab GPU and Aether on your Windows PC.
+          ngrok account gives you a reliable static domain that connects your Colab GPU to Aether on your Windows PC.
         </p>
         <ol style={{ fontSize: 13, paddingLeft: 18, margin: '6px 0 12px', lineHeight: 1.6 }}>
           <li>Click <strong>Get Free ngrok Authtoken</strong> below, sign up/log in, and copy your Authtoken.</li>
-          <li>(Optional) In ngrok under <strong>Domains</strong>, claim your 1 free static domain so your URL never changes.</li>
-          <li>Or use Cloudflare's free Quick Tunnel (no account needed) inside the Colab notebook.</li>
+          <li>Click <strong>Claim Free ngrok Domain</strong> to claim your 1 free static domain so your URL never changes.</li>
+          <li>Paste both below (and into the single form cell in the Colab notebook when you click Play).</li>
         </ol>
         <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
           <button className="btn" onClick={() => openExternalUrl('https://dashboard.ngrok.com/get-started/your-authtoken')}>
@@ -309,11 +309,8 @@ export function SetupWizardSection({
           <button className="btn" onClick={() => openExternalUrl('https://dashboard.ngrok.com/domains')}>
             <ExternalLink size={13} /> Claim Free ngrok Domain
           </button>
-          <button className="btn" onClick={() => openExternalUrl('https://dash.cloudflare.com/')}>
-            <ExternalLink size={13} /> Cloudflare Dashboard
-          </button>
         </div>
-        <div className="grid-3">
+        <div className="grid-2">
           <input
             className="input"
             type="password"
@@ -323,15 +320,9 @@ export function SetupWizardSection({
           />
           <input
             className="input"
-            placeholder="ngrok Static Domain (optional)"
+            placeholder="ngrok Static Domain (e.g. your-name.ngrok-free.dev)"
             value={cfg.ngrokDomain}
             onChange={(e) => setCfg({ ...cfg, ngrokDomain: e.target.value })}
-          />
-          <input
-            className="input"
-            placeholder="Cloudflare Tunnel URL (optional)"
-            value={cfg.cloudflareUrl}
-            onChange={(e) => setCfg({ ...cfg, cloudflareUrl: e.target.value })}
           />
         </div>
       </div>
