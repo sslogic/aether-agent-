@@ -138,6 +138,8 @@ export function ColabSetupPage({
   const [selectedModel, setSelectedModel] = useState<ColabCatalogModel | null>(COLAB_MODEL_CATALOG[0]);
   const [presets, setPresets] = useState<Record<string, { modelId: string; name: string; endpoint: string }>>({});
   const [colabUrl, setColabUrl] = useState('');
+  const [colabDriveUrl, setColabDriveUrl] = useState('');
+  const [savedNotebookPath, setSavedNotebookPath] = useState('');
   const [ngrokToken, setNgrokToken] = useState('');
   const [ngrokDomain, setNgrokDomain] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
@@ -154,6 +156,7 @@ export function ColabSetupPage({
     apiGet<any>('/setup/config')
       .then((c) => {
         if (c?.colabUrl) setColabUrl(c.colabUrl);
+        if (c?.colabDriveUrl) setColabDriveUrl(c.colabDriveUrl);
         if (c?.ngrokToken) setNgrokToken(c.ngrokToken);
         if (c?.ngrokDomain) setNgrokDomain(c.ngrokDomain);
       })
@@ -206,60 +209,9 @@ export function ColabSetupPage({
     });
   }, [search, typeFilter, onlyUncensored, onlyTools]);
 
-  async function runColabServerForModel(model: ColabCatalogModel) {
-    setSelectedModel(model);
-    setShowColab(true);
-    setStatusMsg(
-      `Opened Google Colab in your browser for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
-    );
-
-    // Open Colab immediately in the user's real browser before any async saves
-    const electron = (window as any).aetherElectron;
-    if (electron?.openExternal) {
-      electron.openExternal(COLAB_NOTEBOOK_URL).catch(() => {});
-    } else {
-      window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
-    }
-
-    const endpoint = colabUrl
-      ? colabUrl.replace(/\/$/, '').endsWith('/v1')
-        ? colabUrl.replace(/\/$/, '')
-        : `${colabUrl.replace(/\/$/, '')}/v1`
-      : 'https://your-colab-domain.ngrok-free.dev/v1';
-
-    try {
-      // Route ONLY to compatible sections for this model's purpose
-      const updatedSections: SectionModelMap = { ...sectionModels };
-      for (const sec of model.targetSections) {
-        updatedSections[sec] = {
-          provider: 'colab-ollama',
-          endpoint,
-          model: model.id,
-        };
-      }
-      await onSaveSectionModels(updatedSections);
-
-      // Save as a preconfigured Colab preset for this purpose
-      const purposeKey =
-        model.type === 'text-to-image' || model.type === 'image-to-image'
-          ? 'image'
-          : model.type === 'image-to-video'
-            ? 'video'
-            : model.type;
-      const nextPresets = {
-        ...presets,
-        [purposeKey]: { modelId: model.id, name: model.name, endpoint },
-      };
-      setPresets(nextPresets);
-      await apiPost('/store/colab_presets', nextPresets);
-    } catch (err: any) {
-      setStatusMsg(`Opened Colab, but could not save preset: ${err?.message || err}`);
-    }
-  }
-
-  function downloadPrefilledNotebook() {
-    const modelId = selectedModel?.id || '';
-    const nb = {
+  function buildPrefilledNotebook(model: ColabCatalogModel | null) {
+    const modelId = model?.id || '';
+    return {
       nbformat: 4,
       nbformat_minor: 0,
       metadata: {
@@ -309,6 +261,74 @@ export function ColabSetupPage({
         },
       ],
     };
+  }
+
+  async function runColabServerForModel(model: ColabCatalogModel) {
+    setSelectedModel(model);
+    setShowColab(true);
+    const targetUrl = colabDriveUrl.trim() || COLAB_NOTEBOOK_URL;
+    setStatusMsg(
+      colabDriveUrl.trim()
+        ? `Opened your saved Google Drive Colab notebook for "${model.name}" — just click Play (▶)!`
+        : `Auto-saved pre-filled .ipynb & opened Google Colab for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
+    );
+
+    // Open saved Drive notebook (if configured) or GitHub Colab immediately
+    const electron = (window as any).aetherElectron;
+    if (electron?.openExternal) {
+      electron.openExternal(targetUrl).catch(() => {});
+    } else {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
+
+    // Auto-save pre-filled .ipynb locally into <InstallDir>\colab_local\
+    apiPost<{ ok: boolean; path: string }>('/colab/save-notebook', {
+      filename: `Aether_Colab_${model.type.replace(/[^a-z0-9]/gi, '_')}.ipynb`,
+      notebook: buildPrefilledNotebook(model),
+    })
+      .then((r) => {
+        if (r?.path) setSavedNotebookPath(r.path);
+      })
+      .catch(() => {});
+
+    const endpoint = colabUrl
+      ? colabUrl.replace(/\/$/, '').endsWith('/v1')
+        ? colabUrl.replace(/\/$/, '')
+        : `${colabUrl.replace(/\/$/, '')}/v1`
+      : 'https://your-colab-domain.ngrok-free.dev/v1';
+
+    try {
+      // Route ONLY to compatible sections for this model's purpose
+      const updatedSections: SectionModelMap = { ...sectionModels };
+      for (const sec of model.targetSections) {
+        updatedSections[sec] = {
+          provider: 'colab-ollama',
+          endpoint,
+          model: model.id,
+        };
+      }
+      await onSaveSectionModels(updatedSections);
+
+      // Save as a preconfigured Colab preset for this purpose
+      const purposeKey =
+        model.type === 'text-to-image' || model.type === 'image-to-image'
+          ? 'image'
+          : model.type === 'image-to-video'
+            ? 'video'
+            : model.type;
+      const nextPresets = {
+        ...presets,
+        [purposeKey]: { modelId: model.id, name: model.name, endpoint },
+      };
+      setPresets(nextPresets);
+      await apiPost('/store/colab_presets', nextPresets);
+    } catch (err: any) {
+      setStatusMsg(`Opened Colab, but could not save preset: ${err?.message || err}`);
+    }
+  }
+
+  function downloadPrefilledNotebook() {
+    const nb = buildPrefilledNotebook(selectedModel);
     const blob = new Blob([JSON.stringify(nb, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -336,6 +356,27 @@ export function ColabSetupPage({
             {online ? '● Model Online' : '◌ Colab Offline'}
           </span>
         </div>
+
+        <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
+          <input
+            className="input"
+            style={{ flex: 1, minWidth: 280 }}
+            placeholder="My Saved Colab Drive Link (optional — paste once so Run Colab Server opens your pre-filled Drive notebook directly)"
+            value={colabDriveUrl}
+            onChange={(e) => setColabDriveUrl(e.target.value)}
+          />
+          <button
+            className="btn"
+            onClick={() => apiPost('/setup/config', { colabDriveUrl: colabDriveUrl.trim() })}
+          >
+            Save Drive Link
+          </button>
+        </div>
+        {savedNotebookPath && (
+          <p className="muted" style={{ margin: '6px 0 0', fontSize: 12 }}>
+            Auto-saved pre-filled notebook: <code>{savedNotebookPath}</code>
+          </p>
+        )}
 
         {Object.keys(presets).length > 0 && (
           <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: 'wrap' }}>

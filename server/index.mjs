@@ -404,6 +404,21 @@ app.post('/api/setup/config', (req, res) => {
   res.json({ ok: true, config: next });
 });
 
+app.post('/api/colab/save-notebook', (req, res) => {
+  try {
+    const { filename = 'Aether_Colab_GPU.ipynb', notebook } = req.body || {};
+    if (!notebook) return res.status(400).json({ error: 'notebook payload required' });
+    const dir = path.join(AETHER_HOME, 'colab_local');
+    fs.mkdirSync(dir, { recursive: true });
+    const safe = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const fullPath = path.join(dir, safe);
+    fs.writeFileSync(fullPath, JSON.stringify(notebook, null, 2), 'utf-8');
+    res.json({ ok: true, path: fullPath, dir });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/setup/search-dav', (_req, res) => {
   res.json({ files: searchForSetupArchives() });
 });
