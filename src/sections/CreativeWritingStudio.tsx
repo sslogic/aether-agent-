@@ -13,7 +13,11 @@ export interface StoryCharacter {
   name: string;
   description: string;
   personality: string;
+  scenario?: string;
   firstMessage?: string;
+  mesExample?: string;
+  creatorNotes?: string;
+  tags?: string[];
   source?: string;
 }
 
@@ -91,8 +95,17 @@ async function parseCharacterCardFile(file: File): Promise<StoryCharacter> {
   throw new Error('No LonelyTavern / SillyTavern `chara` metadata chunk found in this PNG.');
 }
 
-export function CreativeWritingStudioSection() {
-  const [subTab, setSubTab] = useState<'bible' | 'roleplay' | 'script'>('bible');
+export interface RoleplaySession {
+  id: string;
+  title: string;
+  characterIds: string[];
+  locationId: string;
+  messages: RoleplayMessage[];
+  updatedAt: string;
+}
+
+export function CreativeWritingStudioSection({ initialTab = 'bible' }: { initialTab?: 'bible' | 'roleplay' | 'script' }) {
+  const [subTab, setSubTab] = useState<'bible' | 'roleplay' | 'script'>(initialTab);
   const [bible, setBible] = useState<StoryBible>(DEFAULT_BIBLE);
   const [status, setStatus] = useState('');
 
@@ -102,12 +115,26 @@ export function CreativeWritingStudioSection() {
   const [charName, setCharName] = useState('');
   const [charDesc, setCharDesc] = useState('');
   const [charPers, setCharPers] = useState('');
+  const [charScenario, setCharScenario] = useState('');
+  const [charFirstMes, setCharFirstMes] = useState('');
+  const [charMesExample, setCharMesExample] = useState('');
+  const [charNotes, setCharNotes] = useState('');
+  const [charTags, setCharTags] = useState('');
 
-  // Roleplay state
-  const [activeCharId, setActiveCharId] = useState('');
+  // Roleplay sessions state
+  const [rpSessions, setRpSessions] = useState<RoleplaySession[]>([]);
+  const [activeRpId, setActiveRpId] = useState('');
+  const [rpCharIds, setRpCharIds] = useState<string[]>([]);
+  const [rpLocId, setRpLocId] = useState('');
   const [rpMessages, setRpMessages] = useState<RoleplayMessage[]>([]);
+  const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState('');
   const [rpInput, setRpInput] = useState('');
   const [rpBusy, setRpBusy] = useState(false);
+
+  useEffect(() => {
+    setSubTab(initialTab);
+  }, [initialTab]);
 
   // Scriptwriting state
   const [scriptTitle, setScriptTitle] = useState('Untitled Screenplay');
@@ -123,7 +150,47 @@ export function CreativeWritingStudioSection() {
         if (d && typeof d === 'object' && !Array.isArray(d)) setBible({ ...DEFAULT_BIBLE, ...d });
       })
       .catch(() => {});
+    apiGet<RoleplaySession[]>('/store/roleplay_sessions')
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) {
+          setRpSessions(list);
+          setActiveRpId(list[0].id);
+          setRpCharIds(list[0].characterIds || []);
+          setRpLocId(list[0].locationId || '');
+          setRpMessages(list[0].messages || []);
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  async function saveRpSessions(next: RoleplaySession[]) {
+    setRpSessions(next);
+    await apiPost('/store/roleplay_sessions', next);
+  }
+
+  function startNewRoleplay() {
+    const fresh: RoleplaySession = {
+      id: crypto.randomUUID(),
+      title: `Roleplay ${rpSessions.length + 1}`,
+      characterIds: [],
+      locationId: '',
+      messages: [],
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [fresh, ...rpSessions];
+    saveRpSessions(next);
+    setActiveRpId(fresh.id);
+    setRpCharIds([]);
+    setRpLocId('');
+    setRpMessages([]);
+  }
+
+  function selectRoleplaySession(s: RoleplaySession) {
+    setActiveRpId(s.id);
+    setRpCharIds(s.characterIds || []);
+    setRpLocId(s.locationId || '');
+    setRpMessages(s.messages || []);
+  }
 
   async function saveBible(next: StoryBible) {
     setBible(next);
@@ -140,6 +207,30 @@ export function CreativeWritingStudioSection() {
     setLocDesc('');
   }
 
+  function exportCharacterCard(c: StoryCharacter) {
+    const card = {
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: c.name,
+        description: c.description,
+        personality: c.personality,
+        scenario: c.scenario || bible.plot || '',
+        first_mes: c.firstMessage || `Hello, I'm ${c.name}.`,
+        mes_example: c.mesExample || '',
+        creator_notes: c.creatorNotes || 'Exported from Aether Agentic Studio',
+        tags: c.tags && c.tags.length > 0 ? c.tags : ['aether-studio'],
+      },
+    };
+    const blob = new Blob([JSON.stringify(card, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${c.name.replace(/[^a-z0-9_-]/gi, '_')}_card.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   function addCharacter() {
     if (!charName.trim()) return;
     const nextChar: StoryCharacter = {
@@ -147,12 +238,22 @@ export function CreativeWritingStudioSection() {
       name: charName.trim(),
       description: charDesc.trim(),
       personality: charPers.trim(),
+      scenario: charScenario.trim(),
+      firstMessage: charFirstMes.trim(),
+      mesExample: charMesExample.trim(),
+      creatorNotes: charNotes.trim(),
+      tags: charTags.split(',').map((t) => t.trim()).filter(Boolean),
       source: 'Manual',
     };
     saveBible({ ...bible, characters: [...bible.characters, nextChar] });
     setCharName('');
     setCharDesc('');
     setCharPers('');
+    setCharScenario('');
+    setCharFirstMes('');
+    setCharMesExample('');
+    setCharNotes('');
+    setCharTags('');
   }
 
   async function onImportCard(e: React.ChangeEvent<HTMLInputElement>) {
@@ -184,7 +285,9 @@ export function CreativeWritingStudioSection() {
 
   async function sendRoleplay() {
     if (!rpInput.trim() || rpBusy) return;
-    const char = bible.characters.find((c) => c.id === activeCharId) || bible.characters[0];
+    const selectedChars = bible.characters.filter((c) => rpCharIds.includes(c.id));
+    const selectedLoc = bible.locations.find((l) => l.id === rpLocId);
+    const primaryChar = selectedChars[0];
     const userMsg: RoleplayMessage = { role: 'user', speaker: 'You', content: rpInput.trim() };
     const nextHistory = [...rpMessages, userMsg];
     setRpMessages(nextHistory);
@@ -192,10 +295,12 @@ export function CreativeWritingStudioSection() {
     setRpBusy(true);
     try {
       const systemPrompt = [
-        `You are roleplaying as ${char ? char.name : 'the story narrator'}.`,
-        char ? `Description: ${char.description}\nPersonality: ${char.personality}` : '',
+        selectedChars.length > 0
+          ? `You are roleplaying as: ${selectedChars.map((c) => `${c.name} (${c.description}; Personality: ${c.personality})`).join(' | ')}.`
+          : 'You are roleplaying as the story narrator.',
+        selectedLoc ? `Current Location: ${selectedLoc.name} — ${selectedLoc.description}` : '',
         buildBibleContext(),
-        'Stay strictly in character and incorporate the location details and environmental factors naturally.',
+        'STRICT SPATIAL & CONTINUITY RULES: Carefully read and obey every physical movement, exit, and room change the user writes. Track exactly which characters are currently in the room and where they are standing. If the user writes that a character leaves, walks away, or goes into another room, that character is GONE from this scene and MUST NOT speak, act, or appear next to another character unless they explicitly return first. Never teleport characters or contradict the user\'s last message.',
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -206,7 +311,27 @@ export function CreativeWritingStudioSection() {
           ...nextHistory.map((m) => ({ role: m.role, content: m.content })),
         ],
       });
-      setRpMessages([...nextHistory, { role: 'assistant', speaker: char?.name || 'AI', content: res.reply }]);
+      const finalMsgs: RoleplayMessage[] = [
+        ...nextHistory,
+        { role: 'assistant', speaker: primaryChar?.name || 'AI', content: res.reply },
+      ];
+      setRpMessages(finalMsgs);
+
+      const sessionId = activeRpId || crypto.randomUUID();
+      if (!activeRpId) setActiveRpId(sessionId);
+      const updatedSession: RoleplaySession = {
+        id: sessionId,
+        title: selectedChars.length > 0 ? `${selectedChars.map((c) => c.name).join(' & ')}${selectedLoc ? ` @ ${selectedLoc.name}` : ''}` : `Roleplay ${rpSessions.length + 1}`,
+        characterIds: rpCharIds,
+        locationId: rpLocId,
+        messages: finalMsgs,
+        updatedAt: new Date().toISOString(),
+      };
+      const exists = rpSessions.some((s) => s.id === sessionId);
+      const nextSessions = exists
+        ? rpSessions.map((s) => (s.id === sessionId ? updatedSession : s))
+        : [updatedSession, ...rpSessions];
+      await saveRpSessions(nextSessions);
     } catch (err: any) {
       setStatus(`Roleplay error: ${err.message}`);
     } finally {
@@ -214,18 +339,58 @@ export function CreativeWritingStudioSection() {
     }
   }
 
+  async function saveEditedMessage(idx: number) {
+    const updatedMsgs = rpMessages.map((m, i) => (i === idx ? { ...m, content: editingMsgText } : m));
+    setRpMessages(updatedMsgs);
+    setEditingMsgIdx(null);
+    if (activeRpId) {
+      const nextSessions = rpSessions.map((s) => (s.id === activeRpId ? { ...s, messages: updatedMsgs } : s));
+      await saveRpSessions(nextSessions);
+    }
+  }
+
+  async function deleteRoleplayMessage(idx: number) {
+    const updatedMsgs = rpMessages.filter((_, i) => i !== idx);
+    setRpMessages(updatedMsgs);
+    if (activeRpId) {
+      const nextSessions = rpSessions.map((s) => (s.id === activeRpId ? { ...s, messages: updatedMsgs } : s));
+      await saveRpSessions(nextSessions);
+    }
+  }
+
   async function sendRoleplayToBook() {
     if (rpMessages.length === 0) return;
-    setStatus('Sending Roleplay Scene into Book Publishing...');
+    setStatus('Converting roleplay into novel prose & sending to Book Publishing...');
     try {
       const books = (await apiGet<any[]>('/store/books')) || [];
       const transcript = rpMessages.map((m) => `${m.speaker}: ${m.content}`).join('\n\n');
-      if (books.length > 0 && books[0].chapters?.length > 0) {
+      let storyProse = transcript;
+      try {
+        const res = await apiPost<{ reply: string }>('/llama/chat', {
+          section: 'books',
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are a skilled novelist. Rewrite the following roleplay transcript into a cohesive, engaging book chapter in narrative prose (NOT a chat log or script). Preserve every plot beat, character movement, room change, and key line of dialogue naturally.',
+            },
+            { role: 'user', content: transcript },
+          ],
+        });
+        if (res.reply?.trim()) storyProse = res.reply.trim();
+      } catch {
+        // fallback to transcript if LLM is offline
+      }
+
+      if (books.length > 0) {
         const updated = [...books];
-        const ch = updated[0].chapters[updated[0].chapters.length - 1];
-        ch.content = `${ch.content || ''}\n\n--- Roleplay Scene ---\n${transcript}`.trim();
+        const nextNum = (updated[0].chapters?.length || 0) + 1;
+        updated[0].chapters = [
+          ...(updated[0].chapters || []),
+          { id: crypto.randomUUID(), title: `Chapter ${nextNum}`, body: storyProse, characterIds: rpCharIds, locationIds: rpLocId ? [rpLocId] : [] },
+        ];
         await apiPost('/store/books', updated);
-        setStatus(`Appended Roleplay Scene to "${updated[0].title}" → "${ch.title}"!`);
+        setStatus(`Converted roleplay into prose and added as Chapter ${nextNum} in "${updated[0].title}"!`);
       } else {
         const newBook = [
           {
@@ -233,11 +398,11 @@ export function CreativeWritingStudioSection() {
             title: 'Roleplay Chronicles',
             author: 'Author',
             blurb: bible.plot || 'Generated from Aether Roleplay Studio',
-            chapters: [{ id: crypto.randomUUID(), title: 'Chapter 1 (Roleplay Scene)', content: transcript }],
+            chapters: [{ id: crypto.randomUUID(), title: 'Chapter 1', body: storyProse }],
           },
         ];
         await apiPost('/store/books', newBook);
-        setStatus('Created a new book with your Roleplay Scene in Book Publishing!');
+        setStatus('Converted roleplay into prose and created Chapter 1 in Book Publishing!');
       }
     } catch (err: any) {
       setStatus(`Failed to send to book: ${err.message}`);
@@ -274,7 +439,7 @@ export function CreativeWritingStudioSection() {
         <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <div className="row" style={{ gap: 8 }}>
             <button className={`btn ${subTab === 'bible' ? 'btn-primary' : ''}`} onClick={() => setSubTab('bible')}>
-              <BookOpen size={14} /> Story Bible &amp; Character Cards
+              <BookOpen size={14} /> Worldbuilding &amp; Character Cards
             </button>
             <button className={`btn ${subTab === 'roleplay' ? 'btn-primary' : ''}`} onClick={() => setSubTab('roleplay')}>
               <MessageSquarePlus size={14} /> Roleplay Studio
@@ -348,16 +513,30 @@ export function CreativeWritingStudioSection() {
             <div className="card">
               <div className="card-title"><Users size={15} /> Characters ({bible.characters.length})</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
-                <input className="input" placeholder="Character name" value={charName} onChange={(e) => setCharName(e.target.value)} />
-                <input className="input" placeholder="Physical description / role" value={charDesc} onChange={(e) => setCharDesc(e.target.value)} />
+                <input className="input" placeholder="Character Name" value={charName} onChange={(e) => setCharName(e.target.value)} />
+                <textarea className="input" rows={2} placeholder="Description (appearance, background, role)" value={charDesc} onChange={(e) => setCharDesc(e.target.value)} />
                 <input className="input" placeholder="Personality & speech style" value={charPers} onChange={(e) => setCharPers(e.target.value)} />
+                <input className="input" placeholder="Scenario (SillyTavern field — starting situation)" value={charScenario} onChange={(e) => setCharScenario(e.target.value)} />
+                <textarea className="input" rows={2} placeholder="First Message / Greeting (SillyTavern first_mes)" value={charFirstMes} onChange={(e) => setCharFirstMes(e.target.value)} />
+                <textarea className="input" rows={2} placeholder="Example Dialogue (SillyTavern mes_example)" value={charMesExample} onChange={(e) => setCharMesExample(e.target.value)} />
+                <input className="input" placeholder="Creator Notes (optional)" value={charNotes} onChange={(e) => setCharNotes(e.target.value)} />
+                <input className="input" placeholder="Tags (comma-separated, e.g. sci-fi, racing, hero)" value={charTags} onChange={(e) => setCharTags(e.target.value)} />
                 <button className="btn btn-primary" onClick={addCharacter}>Add Character</button>
               </div>
               {bible.characters.map((c) => (
                 <div key={c.id} style={{ padding: 8, background: 'var(--bg-0)', borderRadius: 6, marginBottom: 6 }}>
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                     <strong>{c.name}</strong>
-                    {c.source && <span className="badge">{c.source}</span>}
+                    <div className="row" style={{ gap: 6 }}>
+                      {c.source && <span className="badge">{c.source}</span>}
+                      <button
+                        className="btn"
+                        style={{ padding: '2px 8px', fontSize: 11 }}
+                        onClick={() => exportCharacterCard(c)}
+                      >
+                        Export SillyTavern Card
+                      </button>
+                    </div>
                   </div>
                   <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>{c.description}</p>
                   <p style={{ margin: '2px 0 0', fontSize: 12, color: '#93c5fd' }}>Personality: {c.personality}</p>
@@ -369,45 +548,115 @@ export function CreativeWritingStudioSection() {
       )}
 
       {subTab === 'roleplay' && (
-        <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <span className="muted" style={{ fontSize: 12 }}>Active Character:</span>
-              <select className="input" value={activeCharId} onChange={(e) => setActiveCharId(e.target.value)}>
-                <option value="">Story Narrator (Default)</option>
-                {bible.characters.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
+        <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 14 }}>
+          <div className="card">
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <span className="muted" style={{ fontSize: 11 }}>PREVIOUS ROLEPLAYS</span>
+              <button className="btn" style={{ padding: '3px 8px', fontSize: 11 }} onClick={startNewRoleplay}>+ New</button>
             </div>
-            <button className="btn btn-primary" onClick={sendRoleplayToBook} disabled={rpMessages.length === 0}>
-              <BookOpen size={14} /> Send Roleplay to Book Chapter
-            </button>
-          </div>
-          <div style={{ minHeight: 260, maxHeight: 420, overflowY: 'auto', background: 'var(--bg-0)', borderRadius: 8, padding: 12, marginBottom: 10 }}>
-            {rpMessages.length === 0 ? (
-              <p className="muted">Start a Roleplay Scene below. All Story Bible locations, characters, and environmental factors are automatically injected.</p>
+            {rpSessions.length === 0 ? (
+              <p className="muted" style={{ fontSize: 12 }}>No saved roleplays yet.</p>
             ) : (
-              rpMessages.map((m, i) => (
-                <div key={i} style={{ marginBottom: 10 }}>
-                  <strong style={{ color: m.role === 'user' ? '#60a5fa' : '#4ade80' }}>{m.speaker}:</strong>
-                  <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, marginTop: 2 }}>{m.content}</div>
-                </div>
+              rpSessions.map((s) => (
+                <button
+                  key={s.id}
+                  className={`nav-btn ${s.id === activeRpId ? 'active' : ''}`}
+                  onClick={() => selectRoleplaySession(s)}
+                >
+                  {s.title}
+                </button>
               ))
             )}
           </div>
-          <div className="row" style={{ gap: 8 }}>
-            <input
-              className="input"
-              style={{ flex: 1 }}
-              placeholder="Write your action or dialogue..."
-              value={rpInput}
-              onChange={(e) => setRpInput(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && sendRoleplay()}
-            />
-            <button className="btn btn-primary" onClick={sendRoleplay} disabled={rpBusy}>
-              <Send size={14} /> {rpBusy ? 'Thinking...' : 'Send'}
-            </button>
+
+          <div className="card">
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <select
+                  className="input"
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value && !rpCharIds.includes(e.target.value)) setRpCharIds([...rpCharIds, e.target.value]);
+                  }}
+                >
+                  <option value="">+ Add Character...</option>
+                  {bible.characters.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+                <select className="input" value={rpLocId} onChange={(e) => setRpLocId(e.target.value)}>
+                  <option value="">Select Location (optional)</option>
+                  {bible.locations.map((l) => (
+                    <option key={l.id} value={l.id}>{l.name}</option>
+                  ))}
+                </select>
+              </div>
+              <button className="btn btn-primary" onClick={sendRoleplayToBook} disabled={rpMessages.length === 0}>
+                <BookOpen size={14} /> Send to Book Publishing as Next Chapter
+              </button>
+            </div>
+            {rpCharIds.length > 0 && (
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                {rpCharIds.map((id) => {
+                  const c = bible.characters.find((x) => x.id === id);
+                  return (
+                    <span key={id} className="badge badge-blue" style={{ cursor: 'pointer' }} onClick={() => setRpCharIds(rpCharIds.filter((x) => x !== id))}>
+                      {c?.name || id} ×
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            <div style={{ minHeight: 260, maxHeight: 420, overflowY: 'auto', background: 'var(--bg-0)', borderRadius: 8, padding: 12, marginBottom: 10 }}>
+              {rpMessages.length === 0 ? (
+                <p className="muted">Pick characters &amp; a location above, then start your Roleplay Scene below.</p>
+              ) : (
+                rpMessages.map((m, i) => (
+                  <div key={i} style={{ marginBottom: 10, padding: 8, background: 'rgba(255,255,255,0.03)', borderRadius: 6 }}>
+                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ color: m.role === 'user' ? '#60a5fa' : '#4ade80' }}>{m.speaker}:</strong>
+                      <div className="row" style={{ gap: 4 }}>
+                        {editingMsgIdx === i ? (
+                          <>
+                            <button className="btn btn-primary" style={{ padding: '2px 7px', fontSize: 11 }} onClick={() => saveEditedMessage(i)}>Save</button>
+                            <button className="btn" style={{ padding: '2px 7px', fontSize: 11 }} onClick={() => setEditingMsgIdx(null)}>Cancel</button>
+                          </>
+                        ) : (
+                          <>
+                            <button className="btn" style={{ padding: '2px 7px', fontSize: 11 }} onClick={() => { setEditingMsgIdx(i); setEditingMsgText(m.content); }}>Edit</button>
+                            <button className="btn btn-danger" style={{ padding: '2px 7px', fontSize: 11 }} onClick={() => deleteRoleplayMessage(i)}>Del</button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {editingMsgIdx === i ? (
+                      <textarea
+                        className="input"
+                        rows={4}
+                        style={{ width: '100%', marginTop: 6, fontSize: 13 }}
+                        value={editingMsgText}
+                        onChange={(e) => setEditingMsgText(e.target.value)}
+                      />
+                    ) : (
+                      <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, marginTop: 4 }}>{m.content}</div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="Write your action or dialogue..."
+                value={rpInput}
+                onChange={(e) => setRpInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && sendRoleplay()}
+              />
+              <button className="btn btn-primary" onClick={sendRoleplay} disabled={rpBusy}>
+                <Send size={14} /> {rpBusy ? 'Thinking...' : 'Send'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -142,6 +142,10 @@ interface Chapter {
   id: string;
   title: string;
   body: string;
+  prompt?: string;
+  characterIds?: string[];
+  locationIds?: string[];
+  targetWords?: number;
 }
 
 interface BookProject {
@@ -149,6 +153,7 @@ interface BookProject {
   title: string;
   author: string;
   blurb: string;
+  minWordsPerChapter?: number;
   chapters: Chapter[];
 }
 
@@ -156,7 +161,14 @@ export function BookStudioSection() {
   const [books, setBooks] = useState<BookProject[]>([]);
   const [activeBookId, setActiveBookId] = useState('');
   const [activeChapterId, setActiveChapterId] = useState('');
+  const [chapterTab, setChapterTab] = useState<'write' | 'prompt'>('write');
+  const [bible, setBible] = useState<{ characters: any[]; locations: any[]; plot?: string; environmentalFactors?: string }>({
+    characters: [],
+    locations: [],
+  });
+  const [roleplays, setRoleplays] = useState<any[]>([]);
   const [aiStatus, setAiStatus] = useState('');
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     apiGet<BookProject[]>('/store/books')
@@ -172,13 +184,21 @@ export function BookStudioSection() {
             title: 'Untitled Novel',
             author: 'Author Name',
             blurb: 'A gripping story written with local AI.',
-            chapters: [{ id: chId, title: 'Chapter 1: The Beginning', body: '' }],
+            chapters: [{ id: chId, title: 'Chapter 1: The Beginning', body: '', prompt: '', characterIds: [], locationIds: [], targetWords: 1000 }],
           };
           setBooks([init]);
           setActiveBookId(init.id);
           setActiveChapterId(chId);
         }
       })
+      .catch(() => {});
+    apiGet<any>('/store/story_bible')
+      .then((b) => {
+        if (b && typeof b === 'object') setBible({ characters: b.characters || [], locations: b.locations || [], plot: b.plot, environmentalFactors: b.environmentalFactors });
+      })
+      .catch(() => {});
+    apiGet<any[]>('/store/roleplay_sessions')
+      .then((rp) => { if (Array.isArray(rp)) setRoleplays(rp); })
       .catch(() => {});
   }, []);
 
@@ -190,12 +210,48 @@ export function BookStudioSection() {
     await apiPost('/store/books', next);
   }
 
+  function updateActiveChapter(patch: Partial<Chapter>) {
+    if (!book || !chapter) return;
+    saveBooks(
+      books.map((b) =>
+        b.id === book.id
+          ? { ...b, chapters: b.chapters.map((c) => (c.id === chapter.id ? { ...c, ...patch } : c)) }
+          : b
+      )
+    );
+  }
+
+  function addBook() {
+    const chId = crypto.randomUUID();
+    const fresh: BookProject = {
+      id: crypto.randomUUID(),
+      title: `Untitled Book ${books.length + 1}`,
+      author: book?.author || 'Author Name',
+      blurb: '',
+      chapters: [{ id: chId, title: 'Chapter 1', body: '', prompt: '', characterIds: [], locationIds: [], targetWords: 1000 }],
+    };
+    const next = [fresh, ...books];
+    saveBooks(next);
+    setActiveBookId(fresh.id);
+    setActiveChapterId(chId);
+    setChapterTab('prompt');
+  }
+
   function addChapter() {
     if (!book) return;
-    const ch: Chapter = { id: crypto.randomUUID(), title: `Chapter ${book.chapters.length + 1}`, body: '' };
+    const ch: Chapter = {
+      id: crypto.randomUUID(),
+      title: `Chapter ${book.chapters.length + 1}`,
+      body: '',
+      prompt: '',
+      characterIds: [],
+      locationIds: [],
+      targetWords: 1000,
+    };
     const next = books.map((b) => (b.id === book.id ? { ...b, chapters: [...b.chapters, ch] } : b));
     saveBooks(next);
     setActiveChapterId(ch.id);
+    setChapterTab('prompt');
   }
 
   function exportManuscript(format: 'md' | 'html') {
@@ -214,46 +270,128 @@ export function BookStudioSection() {
     a.click();
   }
 
-  async function continueChapterWithAi() {
-    if (!book || !chapter) return;
-    setAiStatus('Co-authoring next paragraphs...');
+  async function generateChapterWithAi() {
+    if (!book || !chapter || busy) return;
+    setBusy(true);
+    setAiStatus('Reading previous edited chapters & writing...');
     try {
+      const chIndex = book.chapters.findIndex((c) => c.id === chapter.id);
+      // Always read the user's FINAL EDITED body from all prior chapters
+      const priorChapters = book.chapters
+        .slice(0, chIndex)
+        .filter((c) => c.body && c.body.trim())
+        .map((c) => `### ${c.title}\n${c.body.trim()}`)
+        .join('\n\n')
+        .slice(-12000);
+
+      const selChars = bible.characters
+        .filter((c) => (chapter.characterIds || []).includes(c.id))
+        .map((c) => `- ${c.name}: ${c.description} (Personality: ${c.personality})`)
+        .join('\n');
+      const selLocs = bible.locations
+        .filter((l) => (chapter.locationIds || []).includes(l.id))
+        .map((l) => `- ${l.name}: ${l.description}`)
+        .join('\n');
+      const targetWords = chapter.targetWords || book.minWordsPerChapter || 1000;
+
+      const systemPrompt = [
+        `You are a skilled novelist writing "${book.title}" by ${book.author}.`,
+        `Write AT LEAST ${targetWords} words for this chapter.`,
+        bible.plot ? `Overall Plot: ${bible.plot}` : '',
+        bible.environmentalFactors ? `Environmental Factors: ${bible.environmentalFactors}` : '',
+        selChars ? `Characters in this chapter:\n${selChars}` : '',
+        selLocs ? `Locations in this chapter:\n${selLocs}` : '',
+        priorChapters ? `Previous Chapters (final edited canon — continue smoothly from what happened here):\n${priorChapters}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const userPrompt = chapter.prompt?.trim()
+        ? `Write ${chapter.title} (~${targetWords} words) about: ${chapter.prompt.trim()}`
+        : `Continue writing ${chapter.title} (~${targetWords} words) from:\n\n${chapter.body.slice(-2500)}`;
+
       const res = await apiPost<{ reply: string }>('/llama/chat', {
         section: 'books',
         messages: [
-          { role: 'system', content: `You are a skilled book co-author helping write "${book.title}". Continue the scene smoothly.` },
-          { role: 'user', content: `Chapter: ${chapter.title}\n\n${chapter.body.slice(-2500)}\n\nContinue writing 2 paragraphs:` },
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
         ],
       });
-      const updatedBody = `${chapter.body}\n\n${res.reply}`.trim();
-      saveBooks(
-        books.map((b) =>
-          b.id === book.id
-            ? { ...b, chapters: b.chapters.map((c) => (c.id === chapter.id ? { ...c, body: updatedBody } : c)) }
-            : b
-        )
-      );
-      setAiStatus('Appended AI continuation!');
+      const updatedBody = chapter.body.trim() ? `${chapter.body.trim()}\n\n${res.reply.trim()}` : res.reply.trim();
+      updateActiveChapter({ body: updatedBody });
+      setChapterTab('write');
+      setAiStatus('Chapter written! You can edit it freely here — future chapters will read your final edited version.');
     } catch (e: any) {
       setAiStatus(e.message);
+    } finally {
+      setBusy(false);
     }
+  }
+
+  function importRoleplayAsChapter(rpId: string) {
+    const rp = roleplays.find((r) => r.id === rpId);
+    if (!rp || !chapter) return;
+    const transcript = (rp.messages || []).map((m: any) => `${m.speaker}: ${m.content}`).join('\n\n');
+    updateActiveChapter({ body: transcript, title: chapter.title || rp.title });
+    setChapterTab('write');
+    setAiStatus(`Loaded roleplay "${rp.title}" into ${chapter.title}.`);
   }
 
   const totalWords =
     book?.chapters.reduce((sum, c) => sum + (c.body.trim() ? c.body.trim().split(/\s+/).length : 0), 0) || 0;
+
+  const selectedCharIds = chapter?.characterIds || [];
+  const selectedLocIds = chapter?.locationIds || [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {book && (
         <>
           <div className="card">
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-              <div className="card-title" style={{ margin: 0 }}><BookOpen size={16} /> Book Writing & Publishing Studio</div>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+              <div className="row" style={{ gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                <div className="card-title" style={{ margin: 0 }}><BookOpen size={16} /> Book Writing & Publishing Studio</div>
+                <label className="row" style={{ gap: 6, fontSize: 12 }}>
+                  <span className="muted">Min Words / Chapter:</span>
+                  <input
+                    className="input"
+                    type="number"
+                    min={200}
+                    max={15000}
+                    step={100}
+                    style={{ width: 92, padding: '4px 8px' }}
+                    value={book.minWordsPerChapter || 1000}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) || 1000;
+                      saveBooks(books.map((b) => (b.id === book.id ? { ...b, minWordsPerChapter: val } : b)));
+                    }}
+                  />
+                </label>
+              </div>
               <div className="row">
                 <span className="badge badge-blue">{totalWords.toLocaleString()} words</span>
                 <button className="btn" onClick={() => exportManuscript('md')}><Download size={14} /> Export Markdown</button>
                 <button className="btn btn-primary" onClick={() => exportManuscript('html')}><Download size={14} /> Export Print HTML / PDF</button>
               </div>
+            </div>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 10, alignItems: 'center' }}>
+              <span className="muted" style={{ fontSize: 11 }}>MY BOOKS:</span>
+              {books.map((b) => (
+                <button
+                  key={b.id}
+                  className={`btn ${b.id === activeBookId ? 'btn-primary' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => {
+                    setActiveBookId(b.id);
+                    setActiveChapterId(b.chapters[0]?.id || '');
+                  }}
+                >
+                  {b.title || 'Untitled Book'}
+                </button>
+              ))}
+              <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={addBook}>
+                <Plus size={13} /> New Book
+              </button>
             </div>
             <div className="grid-3">
               <input
@@ -296,41 +434,174 @@ export function BookStudioSection() {
 
             {chapter && (
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="row">
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <input
                     className="input"
                     style={{ flex: 1, fontWeight: 700 }}
                     value={chapter.title}
-                    onChange={(e) =>
-                      saveBooks(
-                        books.map((b) =>
-                          b.id === book.id
-                            ? { ...b, chapters: b.chapters.map((c) => (c.id === chapter.id ? { ...c, title: e.target.value } : c)) }
-                            : b
-                        )
-                      )
-                    }
+                    onChange={(e) => updateActiveChapter({ title: e.target.value })}
                   />
-                  <button className="btn btn-primary" onClick={continueChapterWithAi}>
-                    <Sparkles size={14} /> AI Co-Author Continue
+                </div>
+
+                {/* Clear Editor Tabs */}
+                <div style={{ display: 'flex', gap: 4, borderBottom: '2px solid var(--border)', paddingBottom: 0 }}>
+                  <button
+                    className={`btn ${chapterTab === 'prompt' ? 'btn-primary' : ''}`}
+                    style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                    onClick={() => setChapterTab('prompt')}
+                  >
+                    Prompt the AI (What this chapter is about)
+                  </button>
+                  <button
+                    className={`btn ${chapterTab === 'write' ? 'btn-primary' : ''}`}
+                    style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                    onClick={() => setChapterTab('write')}
+                  >
+                    Edit Chapter (AI Manuscript)
                   </button>
                 </div>
-                {aiStatus && <div className="muted" style={{ fontSize: 12 }}>{aiStatus}</div>}
-                <textarea
-                  className="textarea"
-                  style={{ minHeight: 400, fontFamily: 'Georgia, serif', fontSize: 15, lineHeight: 1.8 }}
-                  placeholder="Write your chapter here..."
-                  value={chapter.body}
-                  onChange={(e) =>
-                    saveBooks(
-                      books.map((b) =>
-                        b.id === book.id
-                          ? { ...b, chapters: b.chapters.map((c) => (c.id === chapter.id ? { ...c, body: e.target.value } : c)) }
-                          : b
-                      )
-                    )
-                  }
-                />
+
+                {aiStatus && <div style={{ fontSize: 12, color: '#93c5fd' }}>{aiStatus}</div>}
+
+                {chapterTab === 'prompt' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, background: 'var(--bg-0)', padding: 12, borderRadius: 8 }}>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 10, alignItems: 'center' }}>
+              <span className="muted" style={{ fontSize: 11 }}>MY BOOKS:</span>
+              {books.map((b) => (
+                <button
+                  key={b.id}
+                  className={`btn ${b.id === activeBookId ? 'btn-primary' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => {
+                    setActiveBookId(b.id);
+                    setActiveChapterId(b.chapters[0]?.id || '');
+                  }}
+                >
+                  {b.title || 'Untitled Book'}
+                </button>
+              ))}
+              <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={addBook}>
+                <Plus size={13} /> New Book
+              </button>
+            </div>
+            <div className="grid-3">
+                      <div>
+                        <label className="muted" style={{ fontSize: 11 }}>Add Characters (pick multiple)</label>
+                        <select
+                          className="input"
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value && !selectedCharIds.includes(e.target.value)) {
+                              updateActiveChapter({ characterIds: [...selectedCharIds, e.target.value] });
+                            }
+                          }}
+                        >
+                          <option value="">+ Select a character...</option>
+                          {bible.characters.map((c) => (
+                            <option key={c.id} value={c.id}>{c.name}</option>
+                          ))}
+                        </select>
+                        <div className="row" style={{ gap: 4, flexWrap: 'wrap', marginTop: 6 }}>
+                          {selectedCharIds.map((id) => {
+                            const c = bible.characters.find((x) => x.id === id);
+                            return (
+                              <span key={id} className="badge badge-blue" style={{ cursor: 'pointer' }} onClick={() => updateActiveChapter({ characterIds: selectedCharIds.filter((x) => x !== id) })}>
+                                {c?.name || id} ×
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="muted" style={{ fontSize: 11 }}>Add Locations (pick multiple)</label>
+                        <select
+                          className="input"
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value && !selectedLocIds.includes(e.target.value)) {
+                              updateActiveChapter({ locationIds: [...selectedLocIds, e.target.value] });
+                            }
+                          }}
+                        >
+                          <option value="">+ Select a location...</option>
+                          {bible.locations.map((l) => (
+                            <option key={l.id} value={l.id}>{l.name}</option>
+                          ))}
+                        </select>
+                        <div className="row" style={{ gap: 4, flexWrap: 'wrap', marginTop: 6 }}>
+                          {selectedLocIds.map((id) => {
+                            const l = bible.locations.find((x) => x.id === id);
+                            return (
+                              <span key={id} className="badge badge-green" style={{ cursor: 'pointer' }} onClick={() => updateActiveChapter({ locationIds: selectedLocIds.filter((x) => x !== id) })}>
+                                {l?.name || id} ×
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="muted" style={{ fontSize: 11 }}>Target Words per Chapter</label>
+                        <input
+                          className="input"
+                          type="number"
+                          min={200}
+                          max={10000}
+                          step={100}
+                          value={chapter.targetWords || 1000}
+                          onChange={(e) => updateActiveChapter({ targetWords: Number(e.target.value) || 1000 })}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                      <label className="muted" style={{ fontSize: 12 }}>Or load a Roleplay Chat as this chapter:</label>
+                      <select
+                        className="input"
+                        style={{ flex: 1 }}
+                        value=""
+                        onChange={(e) => { if (e.target.value) importRoleplayAsChapter(e.target.value); }}
+                      >
+                        <option value="">— Select a saved Roleplay chat —</option>
+                        {roleplays.map((rp) => (
+                          <option key={rp.id} value={rp.id}>{rp.title} ({rp.messages?.length || 0} msgs)</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <textarea
+                      className="textarea"
+                      rows={5}
+                      placeholder="What would you like this chapter to be about? (e.g., Write a story about a racecar that loves racing...)"
+                      value={chapter.prompt || ''}
+                      onChange={(e) => updateActiveChapter({ prompt: e.target.value })}
+                    />
+
+                    <div className="row" style={{ justifyContent: 'flex-end' }}>
+                      <button className="btn btn-primary" onClick={generateChapterWithAi} disabled={busy}>
+                        <Sparkles size={14} /> {busy ? 'Writing Chapter...' : 'Generate Chapter into Manuscript'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {chapterTab === 'write' && (
+                  <>
+                    <div className="row" style={{ justifyContent: 'flex-end' }}>
+                      <button className="btn btn-primary" onClick={generateChapterWithAi} disabled={busy}>
+                        <Sparkles size={14} /> {busy ? 'Writing...' : 'AI Continue Chapter'}
+                      </button>
+                    </div>
+                    <textarea
+                      className="textarea"
+                      style={{ minHeight: 400, fontFamily: 'Georgia, serif', fontSize: 15, lineHeight: 1.8 }}
+                      placeholder="Write or edit your chapter here... (The AI will read your final edited text here when writing the next chapter.)"
+                      value={chapter.body}
+                      onChange={(e) => updateActiveChapter({ body: e.target.value })}
+                    />
+                  </>
+                )}
               </div>
             )}
           </div>

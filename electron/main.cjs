@@ -99,8 +99,15 @@ ipcMain.handle('open-chrome-app', async (_event, url, guideData = {}) => {
   if (colabGuideWindow && !colabGuideWindow.isDestroyed()) {
     colabGuideWindow.close();
   }
-  const { ngrokToken = '', ngrokDomain = '', modelId = '' } = guideData || {};
+  const { ngrokToken = '', ngrokDomain = '', hfToken = '', modelId = '', gated = false } = guideData || {};
   const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '&lt;');
+  const gatedBanner = gated
+    ? `<div class="step" style="border-color:#f59e0b;background:#1f1a0d;"><strong style="color:#fbbf24;">⚠ Hugging Face Verification Required</strong><br>
+       1. On the left, sign in to Hugging Face and click <strong>Agree and access repository</strong>.<br>
+       2. In Colab <strong>🔑 Secrets</strong>, also add <code>HF_TOKEN</code> (Notebook access ON):<br>
+       <button onclick="cp(this, 'HF_TOKEN')">Copy HF_TOKEN Name</button>
+       <button onclick="cp(this, '${esc(hfToken)}')">Copy Your HF Token</button></div>`
+    : '';
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Aether Colab Setup Guide</title>
   <style>
@@ -108,12 +115,13 @@ ipcMain.handle('open-chrome-app', async (_event, url, guideData = {}) => {
     h2 { margin:0 0 10px; font-size:16px; color:#38bdf8; }
     .step { background:#111b2e; border:1px solid #1e293b; border-radius:8px; padding:10px 12px; margin-bottom:8px; }
     .num { display:inline-block; background:#2563eb; color:#fff; border-radius:999px; width:20px; height:20px; text-align:center; font-weight:700; font-size:12px; margin-right:6px; line-height:20px; }
-    button { margin-top:6px; background:#2563eb; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; font-weight:600; }
+    button { margin-top:6px; margin-right:6px; background:#2563eb; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; font-weight:600; }
     button:hover { background:#1d4ed8; }
     button.copied { background:#16a34a; }
     code { background:#0f172a; padding:2px 5px; border-radius:4px; color:#93c5fd; }
   </style></head><body>
     <h2>Colab Step-by-Step Guide</h2>
+    ${gatedBanner}
     <div class="step"><span class="num">1</span>Click the <strong>Secrets</strong> button (<strong>🔑 key icon</strong> on the left sidebar of Colab).</div>
     <div class="step"><span class="num">2</span>Click <strong>+ Add new secret</strong>.</div>
     <div class="step"><span class="num">3</span>Copy the secret name below, then paste (<code>Ctrl + V</code>) into the <strong>Name</strong> box:<br>

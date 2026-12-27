@@ -14,6 +14,18 @@ export interface ColabCatalogModel {
   vramHint: string;
   targetSections: string[];
   summary: string;
+  gated?: boolean;
+  repoId?: string;
+}
+
+function inferMinColabRuntime(nameOrId: string): string {
+  const m = nameOrId.match(/(\d+(?:\.\d+)?)\s*b\b/i);
+  if (!m) return 'Min Runtime: T4 (16GB)';
+  const b = parseFloat(m[1]);
+  if (b <= 15) return 'Min Runtime: T4 (16GB)';
+  if (b <= 36) return 'Min Runtime: L4 (24GB)';
+  if (b <= 75) return 'Min Runtime: A100 (40GB)';
+  return 'Min Runtime: A100 (80GB)';
 }
 
 export const COLAB_MODEL_CATALOG: ColabCatalogModel[] = [
@@ -66,6 +78,46 @@ export const COLAB_MODEL_CATALOG: ColabCatalogModel[] = [
     vramHint: 'T4 16GB',
     targetSections: ['chat', 'books', 'journal', 'brainstorm'],
     summary: 'Unrestricted creative writing, roleplay, story-bible co-authoring, and general chat.',
+  },
+  {
+    id: 'hf.co/bartowski/TheDrummer_Cydonia-Redux-22B-v1.1-GGUF:Q4_K_M',
+    name: 'Cydonia Redux 22B v1.1 (Top Uncensored RP & Story)',
+    type: 'chat',
+    uncensored: true,
+    supportsTools: false,
+    vramHint: 'L4 24GB',
+    targetSections: ['chat', 'books', 'journal', 'brainstorm'],
+    summary: 'Beloved Mistral-Small-based uncensored roleplay and novel writing model.',
+  },
+  {
+    id: 'hf.co/bartowski/magnum-v4-12b-GGUF:Q4_K_M',
+    name: 'Magnum v4 12B (Uncensored Prose & RP)',
+    type: 'chat',
+    uncensored: true,
+    supportsTools: false,
+    vramHint: 'T4 16GB',
+    targetSections: ['chat', 'books', 'journal', 'brainstorm'],
+    summary: 'Rich Claude-style creative prose and uncensored character roleplay on free T4 GPUs.',
+  },
+  {
+    id: 'hf.co/LatitudeGames/Wayfarer-12B-GGUF:Q4_K_M',
+    name: 'Wayfarer 12B (Adventure & Roleplay)',
+    type: 'chat',
+    uncensored: true,
+    supportsTools: false,
+    vramHint: 'T4 16GB',
+    targetSections: ['chat', 'books', 'journal', 'brainstorm'],
+    summary: 'Fine-tuned specifically for interactive storytelling, RPGs, and character-driven chapters.',
+  },
+  {
+    id: 'hf.co/Orenguteng/Llama-3.1-8B-Lexi-Uncensored-V2-GGUF:Q4_K_M',
+    name: 'Llama 3.1 8B Lexi Uncensored V2',
+    type: 'chat',
+    uncensored: true,
+    supportsTools: true,
+    vramHint: 'T4 16GB',
+    targetSections: ['chat', 'books', 'journal', 'brainstorm'],
+    summary: 'Fast, completely uncensored Llama 3.1 roleplay & chat model with tool support.',
   },
   {
     id: 'gemma3:12b',
@@ -142,6 +194,9 @@ export function ColabSetupPage({
   const [ngrokDomain, setNgrokDomain] = useState('');
   const [copied, setCopied] = useState('');
   const [online, setOnline] = useState(false);
+  const [hfResults, setHfResults] = useState<ColabCatalogModel[]>([]);
+  const [hfSearching, setHfSearching] = useState(false);
+  const [hfToken, setHfToken] = useState('');
   const [showColab, setShowColab] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const webviewRef = useRef<any>(null);
@@ -156,6 +211,7 @@ export function ColabSetupPage({
         if (c?.colabUrl) setColabUrl(c.colabUrl);
         if (c?.ngrokToken) setNgrokToken(c.ngrokToken);
         if (c?.ngrokDomain) setNgrokDomain(c.ngrokDomain);
+        if (c?.hfToken) setHfToken(c.hfToken);
       })
       .catch(() => {});
     apiGet<any>('/store/colab_presets')
@@ -193,8 +249,41 @@ export function ColabSetupPage({
     return () => clearInterval(timer);
   }, [showColab, colabUrl]);
 
+  async function searchHuggingFaceLive() {
+    setHfSearching(true);
+    try {
+      const res = await apiGet<{ models: any[] }>(
+        `/colab/search-hf?q=${encodeURIComponent(search.trim())}&uncensored=${onlyUncensored ? '1' : '0'}`
+      );
+      const mapped: ColabCatalogModel[] = (res.models || []).map((m) => ({
+        id: m.id,
+        repoId: m.repoId,
+        name: m.name,
+        type: typeFilter === 'all' ? 'chat' : typeFilter,
+        uncensored: Boolean(m.uncensored),
+        supportsTools: Boolean(m.supportsTools),
+        vramHint: `${inferMinColabRuntime(m.id)} • ${(m.downloads || 0).toLocaleString()} DLs`,
+        targetSections:
+          typeFilter === 'coding'
+            ? ['coding', 'integrator', 'chat', 'osint']
+            : typeFilter === 'text-to-image' || typeFilter === 'image-to-image'
+              ? ['image']
+              : typeFilter === 'image-to-video'
+                ? ['video']
+                : ['chat', 'books', 'journal', 'brainstorm'],
+        summary: `Live Hugging Face GGUF (${m.repoId})${m.gated ? ' — Requires Hugging Face license agreement' : ''}`,
+        gated: Boolean(m.gated),
+      }));
+      setHfResults(mapped);
+    } catch (err: any) {
+      setStatusMsg(`Hugging Face search failed: ${err.message}`);
+    } finally {
+      setHfSearching(false);
+    }
+  }
+
   const filteredModels = useMemo(() => {
-    return COLAB_MODEL_CATALOG.filter((m) => {
+    const base = COLAB_MODEL_CATALOG.filter((m) => {
       if (typeFilter !== 'all' && m.type !== typeFilter) return false;
       if (onlyUncensored && !m.uncensored) return false;
       if (onlyTools && !m.supportsTools) return false;
@@ -204,7 +293,8 @@ export function ColabSetupPage({
       }
       return true;
     });
-  }, [search, typeFilter, onlyUncensored, onlyTools]);
+    return [...hfResults, ...base];
+  }, [search, typeFilter, onlyUncensored, onlyTools, hfResults]);
 
   async function runColabServerForModel(model: ColabCatalogModel) {
     setSelectedModel(model);
@@ -212,8 +302,10 @@ export function ColabSetupPage({
     setStatusMsg(`Opened Google Colab in Chrome for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`);
 
     const electron = (window as any).aetherElectron;
-    const guideData = { ngrokToken, ngrokDomain, modelId: model.id };
-    if (electron?.openChromeApp) {
+    const guideData = { ngrokToken, ngrokDomain, hfToken, modelId: model.id, gated: Boolean(model.gated), repoId: model.repoId || '' };
+    if (model.gated && model.repoId && electron?.openChromeApp) {
+      electron.openChromeApp(`https://huggingface.co/${model.repoId}`, guideData).catch(() => {});
+    } else if (electron?.openChromeApp) {
       electron.openChromeApp(COLAB_NOTEBOOK_URL, guideData).catch(() => {});
     } else if (electron?.openExternal) {
       electron.openExternal(COLAB_NOTEBOOK_URL).catch(() => {});
@@ -354,10 +446,14 @@ export function ColabSetupPage({
             <input
               className="input"
               style={{ flex: 1 }}
-              placeholder="Search models (e.g. Qwen4, DeepSeek, Flux, Wan2.1, abliterated)..."
+              placeholder="Search models (e.g. Qwen4, Cydonia, Magnum, DeepSeek, abliterated)..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && searchHuggingFaceLive()}
             />
+            <button className="btn btn-primary" onClick={searchHuggingFaceLive} disabled={hfSearching}>
+              {hfSearching ? 'Searching HF...' : 'Search Hugging Face Live'}
+            </button>
           </div>
           <label className="row" style={{ gap: 6, fontSize: 12, cursor: 'pointer' }}>
             <input type="checkbox" checked={onlyUncensored} onChange={(e) => setOnlyUncensored(e.target.checked)} />
@@ -407,7 +503,7 @@ export function ColabSetupPage({
               >
                 <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                   <strong>{m.name}</strong>
-                  <span className="badge">{m.vramHint}</span>
+                  <span className="badge badge-blue">{m.vramHint.startsWith('Min Runtime') ? m.vramHint : `Min Runtime: ${m.vramHint}`}</span>
                 </div>
                 <div className="row" style={{ gap: 6, margin: '6px 0', flexWrap: 'wrap' }}>
                   <span className="badge badge-blue">{m.type}</span>

@@ -11,6 +11,9 @@ const ARCHIVE_FILES = [
   'code_projects.json',
   'search_resources.json',
   'face_profiles.json',
+  'story_bible.json',
+  'roleplay_sessions.json',
+  'colab_presets.json',
 ];
 
 export function exportSetupArchive(dataDir, targetPath, passphrase = '') {

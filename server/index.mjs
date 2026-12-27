@@ -7,6 +7,7 @@ import { spawn } from 'child_process';
 import { scanHardware } from './hardware.mjs';
 import { exportSetupArchive, importSetupArchive, searchForSetupArchives } from './setup-archive.mjs';
 import { loadSearchResources, saveSearchResources, runOsintCrawl } from './osint-engine.mjs';
+import { ensureUserAetherFolders, syncCollectionToUserDocs } from './user-files.mjs';
 import {
   getLlamaStatus,
   updateLlamaConfig,
@@ -40,6 +41,7 @@ function getPythonExe() {
 for (const d of [DATA_DIR, OUTPUTS_DIR, MODELS_DIR, BRAINSTORM_DIR]) {
   if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
 }
+ensureUserAetherFolders();
 
 const DEFAULT_SECTION_MODELS = {
   chat: { provider: 'llama.cpp', endpoint: 'http://127.0.0.1:8080/v1', model: 'Qwen3-14B-Q4_K_M' },
@@ -342,6 +344,9 @@ const ALLOWED_COLLECTIONS = new Set([
   'sheets',
   'journal',
   'books',
+  'story_bible',
+  'roleplay_sessions',
+  'colab_presets',
   'osint_cases',
   'face_profiles',
   'brainstorm_notes',
@@ -363,6 +368,7 @@ app.post('/api/store/:collection', (req, res) => {
     return res.status(400).json({ error: 'Invalid collection' });
   }
   writeJson(collection, req.body);
+  syncCollectionToUserDocs(collection, req.body);
   res.json({ ok: true });
 });
 
@@ -402,6 +408,31 @@ app.post('/api/setup/config', (req, res) => {
     updateLlamaConfig({ endpoint: next.apiBaseUrl, apiKey: next.apiKey || '' });
   }
   res.json({ ok: true, config: next });
+});
+
+app.get('/api/colab/search-hf', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const uncensored = req.query.uncensored === '1';
+  const query = [q, uncensored && !/uncensored|abliterated/i.test(q) ? 'abliterated' : ''].filter(Boolean).join(' ') || 'gguf';
+  try {
+    const url = `https://huggingface.co/api/models?search=${encodeURIComponent(query)}&filter=gguf&sort=downloads&direction=-1&limit=18`;
+    const r = await fetch(url, { headers: { 'User-Agent': 'AetherStudio/1.0' } });
+    if (!r.ok) throw new Error(`Hugging Face API returned ${r.status}`);
+    const list = await r.json();
+    const models = (Array.isArray(list) ? list : []).map((m) => ({
+      id: `hf.co/${m.id}`,
+      repoId: m.id,
+      name: m.id.split('/').pop() || m.id,
+      downloads: m.downloads || 0,
+      likes: m.likes || 0,
+      gated: Boolean(m.gated),
+      uncensored: /abliterat|uncensor|lexi|cydonia|magnum|stheno|wayfarer|dolphin|lorablated/i.test(m.id),
+      supportsTools: /qwen|deepseek|llama-3|mistral|hermes|tool/i.test(m.id),
+    }));
+    res.json({ models });
+  } catch (err) {
+    res.status(500).json({ error: err.message, models: [] });
+  }
 });
 
 app.post('/api/colab/save-notebook', (req, res) => {

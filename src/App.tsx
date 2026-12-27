@@ -39,6 +39,7 @@ type TabId =
   | 'osint'
   | 'journal'
   | 'books'
+  | 'roleplay'
   | 'creative'
   | 'brainstorm';
 
@@ -229,8 +230,11 @@ export function App() {
         <button className={`nav-btn ${tab === 'books' ? 'active' : ''}`} onClick={() => setTab('books')}>
           <BookOpen size={16} /> Book Publishing
         </button>
+        <button className={`nav-btn ${tab === 'roleplay' ? 'active' : ''}`} onClick={() => setTab('roleplay')}>
+          <MessageSquare size={16} /> Roleplay
+        </button>
         <button className={`nav-btn ${tab === 'creative' ? 'active' : ''}`} onClick={() => setTab('creative')}>
-          <Wand2 size={16} /> Story Bible, RP &amp; Scripts
+          <Wand2 size={16} /> Worldbuilding &amp; Scripts
         </button>
         <button className={`nav-btn ${tab === 'osint' ? 'active' : ''}`} onClick={() => setTab('osint')}>
           <ScanFace size={16} /> OSINT & Face Rec
@@ -311,7 +315,8 @@ export function App() {
           )}
           {tab === 'journal' && <JournalSection />}
           {tab === 'books' && <BookStudioSection />}
-          {tab === 'creative' && <CreativeWritingStudioSection />}
+          {tab === 'roleplay' && <CreativeWritingStudioSection initialTab="roleplay" />}
+          {tab === 'creative' && <CreativeWritingStudioSection initialTab="bible" />}
           {tab === 'brainstorm' && <BrainstormingSection />}
 
           {tab === 'chat' && (

@@ -242,8 +242,8 @@ export async function chatCompletion({ endpoint, model, messages, temperature = 
     messages,
     temperature,
     top_p: 0.95,
-    max_tokens: 2048,
-    stream: false,
+    max_tokens: 4096,
+    stream: isRemote,
   };
   if (!isRemote) {
     payload.top_k = 20;
@@ -262,19 +262,70 @@ export async function chatCompletion({ endpoint, model, messages, temperature = 
     if (resolvedKey && isRemote) {
       headers.Authorization = `Bearer ${resolvedKey}`;
     }
-    const res = await fetch(`${baseUrl}/chat/completions`, {
+    let res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
     });
+    // If remote Ollama/Colab returns 404 "model not found", pull the exact requested model onto Colab automatically
+    if (res.status === 404 && isRemote) {
+      try {
+        const ollamaOrigin = baseUrl.replace(/\/v1\/?$/, '');
+        pushLog(`[${section}] Pulling "${payload.model}" onto Colab Ollama...`);
+        activeJob = { section, model: payload.model, endpoint: baseUrl, stage: `Pulling ${payload.model} onto Colab...`, startedAt };
+        const pullRes = await fetch(`${ollamaOrigin}/api/pull`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ name: payload.model, stream: false }),
+        });
+        if (pullRes.ok) {
+          pushLog(`[${section}] Pulled "${payload.model}"! Retrying request...`);
+          activeJob = { section, model: payload.model, endpoint: baseUrl, stage: 'Waiting for model response...', startedAt };
+          res = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+          });
+        }
+      } catch {
+        // ignore pull error and return original 404
+      }
+    }
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
     if (!res.ok) {
       const text = await res.text();
       pushLog(`[${section}] Error (${res.status}) after ${elapsed}s`);
       throw new Error(`LLM endpoint error (${res.status}): ${text}`);
     }
-    const data = await res.json();
-    const reply = data.choices?.[0]?.message?.content || '';
+    let reply = '';
+    if (payload.stream && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const chunkStr = trimmed.slice(5).trim();
+          if (chunkStr === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(chunkStr);
+            const delta = parsed.choices?.[0]?.delta?.content || '';
+            if (delta) reply += delta;
+          } catch {
+            // ignore partial SSE chunk
+          }
+        }
+      }
+    } else {
+      const data = await res.json();
+      reply = data.choices?.[0]?.message?.content || '';
+    }
     pushLog(`[${section}] Reply received from ${modelName} (${reply.length} chars in ${elapsed}s)`);
     return reply;
   } catch (err) {
