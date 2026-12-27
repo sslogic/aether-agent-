@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiGet, apiPost } from './lib/api';
 import { HardwareScannerSection, ModelHubSection, SectionModelMap } from './sections/ModelsAndHardware';
+import { ColabSetupPage, ColabModelType } from './sections/ColabSetupPage';
 import { SetupWizardSection } from './sections/SetupWizard';
 import { DocsAndSheetsSection } from './sections/DocsAndSheets';
 import { JournalSection, BookStudioSection } from './sections/JournalAndBooks';
@@ -30,6 +31,7 @@ type TabId =
   | 'chat'
   | 'hardware'
   | 'models'
+  | 'colab'
   | 'docs'
   | 'coding'
   | 'integrator'
@@ -46,6 +48,7 @@ export function App() {
   );
   const [sectionModels, setSectionModels] = useState<SectionModelMap>({});
   const [setupFocus, setSetupFocus] = useState<'api' | 'colab' | 'tunnel' | 'huggingface' | undefined>(undefined);
+  const [colabFilter, setColabFilter] = useState<ColabModelType | 'all'>('all');
 
   async function handleQuickBackendSwitch(choice: string) {
     const secKey = tab === 'creative' ? 'books' : tab;
@@ -63,16 +66,19 @@ export function App() {
     }
     const cfg = await apiGet<any>('/setup/config').catch(() => ({}));
     if (choice === 'colab') {
+      const presets = await apiGet<any>('/store/colab_presets').catch(() => ({}));
+      const purposeKey = tab === 'media' ? 'image' : tab === 'coding' || tab === 'integrator' ? 'coding' : 'chat';
+      const preset = presets?.[purposeKey];
       const colabBase = (cfg.colabUrl || (cfg.ngrokDomain ? `https://${cfg.ngrokDomain}` : '')).replace(/\/$/, '');
-      if (!colabBase) {
-        setSetupFocus('colab');
-        setTab('wizard');
+      if (!colabBase || !preset) {
+        setColabFilter(tab === 'media' ? 'text-to-image' : tab === 'coding' || tab === 'integrator' ? 'coding' : 'chat');
+        setTab('colab');
         return;
       }
       const endpoint = colabBase.endsWith('/v1') ? colabBase : `${colabBase}/v1`;
       await saveSectionModels({
         ...sectionModels,
-        [secKey]: { ...current, provider: 'colab-ollama', endpoint },
+        [secKey]: { ...current, provider: 'colab-ollama', endpoint, model: preset.modelId || current.model },
       });
       return;
     }
@@ -190,6 +196,9 @@ export function App() {
         <button className={`nav-btn ${tab === 'models' ? 'active' : ''}`} onClick={() => setTab('models')}>
           <Download size={16} /> Model Hub & Loader
         </button>
+        <button className={`nav-btn ${tab === 'colab' ? 'active' : ''}`} onClick={() => { setColabFilter('all'); setTab('colab'); }}>
+          <Layers size={16} /> Google Colab GPU
+        </button>
         <button className={`nav-btn ${tab === 'chat' ? 'active' : ''}`} onClick={() => setTab('chat')}>
           <MessageSquare size={16} /> Agent Chat
         </button>
@@ -285,6 +294,13 @@ export function App() {
           {tab === 'hardware' && <HardwareScannerSection />}
           {tab === 'models' && (
             <ModelHubSection sectionModels={sectionModels} onSaveSectionModels={saveSectionModels} />
+          )}
+          {tab === 'colab' && (
+            <ColabSetupPage
+              sectionModels={sectionModels}
+              onSaveSectionModels={saveSectionModels}
+              initialTypeFilter={colabFilter}
+            />
           )}
           {tab === 'docs' && <DocsAndSheetsSection />}
           {tab === 'coding' && <CodingStudioSection />}
