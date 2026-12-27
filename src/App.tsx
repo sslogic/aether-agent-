@@ -45,6 +45,50 @@ export function App() {
     localStorage.getItem('aether_wizard_done') === '1' ? 'chat' : 'wizard'
   );
   const [sectionModels, setSectionModels] = useState<SectionModelMap>({});
+  const [setupFocus, setSetupFocus] = useState<'api' | 'colab' | 'tunnel' | 'huggingface' | undefined>(undefined);
+
+  async function handleQuickBackendSwitch(choice: string) {
+    const secKey = tab === 'creative' ? 'books' : tab;
+    const current = sectionModels[secKey] || sectionModels.chat || {
+      provider: 'llama.cpp',
+      endpoint: 'http://127.0.0.1:8080/v1',
+      model: activeModelName,
+    };
+    if (choice === 'local') {
+      await saveSectionModels({
+        ...sectionModels,
+        [secKey]: { ...current, provider: 'llama.cpp', endpoint: 'http://127.0.0.1:8080/v1' },
+      });
+      return;
+    }
+    const cfg = await apiGet<any>('/setup/config').catch(() => ({}));
+    if (choice === 'colab') {
+      const colabBase = (cfg.colabUrl || (cfg.ngrokDomain ? `https://${cfg.ngrokDomain}` : '')).replace(/\/$/, '');
+      if (!colabBase) {
+        setSetupFocus('colab');
+        setTab('wizard');
+        return;
+      }
+      const endpoint = colabBase.endsWith('/v1') ? colabBase : `${colabBase}/v1`;
+      await saveSectionModels({
+        ...sectionModels,
+        [secKey]: { ...current, provider: 'colab-ollama', endpoint },
+      });
+      return;
+    }
+    if (choice === 'api') {
+      const apiBase = (cfg.apiBaseUrl || '').replace(/\/$/, '');
+      if (!apiBase) {
+        setSetupFocus('api');
+        setTab('wizard');
+        return;
+      }
+      await saveSectionModels({
+        ...sectionModels,
+        [secKey]: { ...current, provider: 'external-api', endpoint: apiBase, model: cfg.apiModel || current.model },
+      });
+    }
+  }
   const [chatInput, setChatInput] = useState('');
   const [chatHistory, setChatHistory] = useState<{ role: 'user' | 'assistant'; content: string }[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
@@ -206,16 +250,34 @@ export function App() {
                 {llamaBanner.running ? '●' : '◌'} {llamaBanner.label.slice(0, 58)}
               </span>
             )}
-            <span className="badge badge-blue">Section Model: {activeModelName}</span>
-            <button className="btn" onClick={() => setTab('models')}>Switch Model</button>
+            <select
+              className="input"
+              style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+              value={
+                (sectionModels[tab === 'creative' ? 'books' : tab]?.provider || 'llama.cpp') === 'colab-ollama'
+                  ? 'colab'
+                  : (sectionModels[tab === 'creative' ? 'books' : tab]?.provider || 'llama.cpp') === 'external-api'
+                    ? 'api'
+                    : 'local'
+              }
+              onChange={(e) => handleQuickBackendSwitch(e.target.value)}
+              title="Quick-switch active model backend"
+            >
+              <option value="local">Local (llama.cpp)</option>
+              <option value="colab">Google Colab GPU</option>
+              <option value="api">External API</option>
+            </select>
+            <button className="btn" onClick={() => setTab('models')}>Model Hub</button>
           </div>
         </header>
 
         <div className="content-scroll">
           {tab === 'wizard' && (
             <SetupWizardSection
+              focusService={setupFocus}
               onComplete={() => {
                 localStorage.setItem('aether_wizard_done', '1');
+                setSetupFocus(undefined);
                 setTab('chat');
               }}
             />
