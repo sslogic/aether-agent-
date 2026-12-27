@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-electron/
+release/
+*.exe
+!bin/llama/*.exe
+!bin/llama/*.dll
+
+# User runtime data, secrets & models (never commit personal data)
+data/
+models/
+models_cache/
+models_local/
+outputs/
+runtime/
+*.dav
+.env
+.env.local
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.lnk
+*.log

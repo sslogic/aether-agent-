@@ -1,0 +1,54 @@
+{
+  "name": "aether-agentic-studio",
+  "version": "1.0.0",
+  "description": "Local-first Electron Agentic Studio with llama.cpp loader, Hardware Scanner, Multi-Source Model Hub, Docs & Sheets, Image/Video Bridge, OSINT + Facial Recognition, Journal, Book Publishing, and Brainstorming.",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev:server": "node server/index.mjs",
+    "dev:web": "vite",
+    "dev": "concurrently -k \"npm run dev:server\" \"npm run dev:web\" \"wait-on http://localhost:5173 http://localhost:3141/api/health && electron .\"",
+    "build": "vite build",
+    "start": "npm run build && electron .",
+    "pack:win": "npm run build && npx electron-builder --win dir"
+  },
+  "build": {
+    "appId": "com.sslogic.aether-agentic-studio",
+    "productName": "Aether Studio",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server/**/*",
+      "colab/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin/llama",
+        "to": "bin/llama"
+      }
+    ],
+    "win": {
+      "target": "dir"
+    }
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^35.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "wait-on": "^8.0.2"
+  }
+}
