@@ -2,19 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
-
-const ARCHIVE_FILES = [
-  '.colab_secrets.json',
-  'setup_config.json',
-  'llama_config.json',
-  'section_models.json',
-  'code_projects.json',
-  'search_resources.json',
-  'face_profiles.json',
-  'story_bible.json',
-  'roleplay_sessions.json',
-  'colab_presets.json',
-];
+import { ARCHIVE_FILES } from './store.mjs';
 
 export function exportSetupArchive(dataDir, targetPath, passphrase = '') {
   const payload = {};
