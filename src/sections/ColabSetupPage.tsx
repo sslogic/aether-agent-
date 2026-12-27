@@ -138,11 +138,6 @@ export function ColabSetupPage({
   const [selectedModel, setSelectedModel] = useState<ColabCatalogModel | null>(COLAB_MODEL_CATALOG[0]);
   const [presets, setPresets] = useState<Record<string, { modelId: string; name: string; endpoint: string }>>({});
   const [colabUrl, setColabUrl] = useState('');
-  const [colabDriveUrl, setColabDriveUrl] = useState('');
-  const [savedNotebookPath, setSavedNotebookPath] = useState('');
-  const [ngrokToken, setNgrokToken] = useState('');
-  const [ngrokDomain, setNgrokDomain] = useState('');
-  const [copiedKey, setCopiedKey] = useState('');
   const [online, setOnline] = useState(false);
   const [showColab, setShowColab] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -156,9 +151,6 @@ export function ColabSetupPage({
     apiGet<any>('/setup/config')
       .then((c) => {
         if (c?.colabUrl) setColabUrl(c.colabUrl);
-        if (c?.colabDriveUrl) setColabDriveUrl(c.colabDriveUrl);
-        if (c?.ngrokToken) setNgrokToken(c.ngrokToken);
-        if (c?.ngrokDomain) setNgrokDomain(c.ngrokDomain);
       })
       .catch(() => {});
     apiGet<any>('/store/colab_presets')
@@ -209,88 +201,19 @@ export function ColabSetupPage({
     });
   }, [search, typeFilter, onlyUncensored, onlyTools]);
 
-  function buildPrefilledNotebook(model: ColabCatalogModel | null) {
-    const modelId = model?.id || '';
-    return {
-      nbformat: 4,
-      nbformat_minor: 0,
-      metadata: {
-        colab: { provenance: [], gpuType: 'T4' },
-        kernelspec: { name: 'python3', display_name: 'Python 3' },
-        accelerator: 'GPU',
-      },
-      cells: [
-        {
-          cell_type: 'code',
-          execution_count: null,
-          metadata: { cellView: 'form' },
-          outputs: [],
-          source: [
-            '#@title Aether Colab GPU { display-mode: "form" }\n',
-            `NGROK_AUTHTOKEN = ${JSON.stringify(ngrokToken)} #@param {type:"string"}\n`,
-            `NGROK_STATIC_DOMAIN = ${JSON.stringify(ngrokDomain)} #@param {type:"string"}\n`,
-            `MODEL_NAME = ${JSON.stringify(modelId)} #@param {type:"string"}\n`,
-            '\n',
-            'import os, shutil, subprocess, time, requests\n',
-            'if not shutil.which("ollama"):\n',
-            '    subprocess.run("apt-get -qq update && apt-get -qq install -y zstd pciutils", shell=True, check=False)\n',
-            '    subprocess.run("curl -fsSL https://ollama.com/install.sh | sh", shell=True, check=True)\n',
-            'subprocess.run(["pip", "install", "-q", "pyngrok"], check=True)\n',
-            'os.environ["OLLAMA_HOST"] = "0.0.0.0:11434"\n',
-            'try:\n',
-            '    requests.get("http://127.0.0.1:11434", timeout=2)\n',
-            'except Exception:\n',
-            '    with open("/tmp/ollama.log", "w") as log:\n',
-            '        subprocess.Popen(["ollama", "serve"], stdout=log, stderr=log)\n',
-            '    for _ in range(20):\n',
-            '        try:\n',
-            '            if requests.get("http://127.0.0.1:11434", timeout=2).status_code == 200: break\n',
-            '        except Exception: time.sleep(1)\n',
-            'if MODEL_NAME.strip():\n',
-            '    subprocess.run(["ollama", "pull", MODEL_NAME.strip()], check=True)\n',
-            'from pyngrok import ngrok\n',
-            'ngrok.set_auth_token(NGROK_AUTHTOKEN.strip())\n',
-            'ngrok.kill()\n',
-            'opts = {"addr": 11434, "proto": "http"}\n',
-            'if NGROK_STATIC_DOMAIN.strip():\n',
-            '    opts["domain"] = NGROK_STATIC_DOMAIN.strip().replace("https://", "").replace("http://", "").split("/")[0]\n',
-            'tunnel = ngrok.connect(**opts)\n',
-            'print(tunnel.public_url)\n',
-            'while True: time.sleep(60)\n',
-          ],
-        },
-      ],
-    };
-  }
-
   async function runColabServerForModel(model: ColabCatalogModel) {
     setSelectedModel(model);
     setShowColab(true);
-    const targetUrl = colabDriveUrl.trim() || COLAB_NOTEBOOK_URL;
-    setStatusMsg(
-      colabDriveUrl.trim()
-        ? `Opened your saved Google Drive Colab notebook in a Chrome app window for "${model.name}" — just click Play (▶)!`
-        : `Auto-saved pre-filled .ipynb & opened Google Colab in a Chrome app window for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
-    );
+    setStatusMsg(`Opened Google Colab in Chrome for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`);
 
     const electron = (window as any).aetherElectron;
     if (electron?.openChromeApp) {
-      electron.openChromeApp(targetUrl).catch(() => {});
+      electron.openChromeApp(COLAB_NOTEBOOK_URL).catch(() => {});
     } else if (electron?.openExternal) {
-      electron.openExternal(targetUrl).catch(() => {});
+      electron.openExternal(COLAB_NOTEBOOK_URL).catch(() => {});
     } else {
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
     }
-
-    // Auto-save pre-filled .ipynb locally into <InstallDir>\colab_local\
-    apiPost<{ ok: boolean; path: string }>('/colab/save-notebook', {
-      filename: `Aether_Colab_${model.type.replace(/[^a-z0-9]/gi, '_')}.ipynb`,
-      notebook: buildPrefilledNotebook(model),
-    })
-      .then((r) => {
-        if (r?.path) setSavedNotebookPath(r.path);
-      })
-      .catch(() => {});
 
     const endpoint = colabUrl
       ? colabUrl.replace(/\/$/, '').endsWith('/v1')
@@ -328,17 +251,6 @@ export function ColabSetupPage({
     }
   }
 
-  function downloadPrefilledNotebook() {
-    const nb = buildPrefilledNotebook(selectedModel);
-    const blob = new Blob([JSON.stringify(nb, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Aether_Colab_${(selectedModel?.type || 'gpu').replace(/[^a-z0-9]/gi, '_')}.ipynb`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Header & Live Online Status */}
@@ -357,27 +269,6 @@ export function ColabSetupPage({
             {online ? '● Model Online' : '◌ Colab Offline'}
           </span>
         </div>
-
-        <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
-          <input
-            className="input"
-            style={{ flex: 1, minWidth: 280 }}
-            placeholder="My Saved Colab Drive Link (optional — paste once so Run Colab Server opens your pre-filled Drive notebook directly)"
-            value={colabDriveUrl}
-            onChange={(e) => setColabDriveUrl(e.target.value)}
-          />
-          <button
-            className="btn"
-            onClick={() => apiPost('/setup/config', { colabDriveUrl: colabDriveUrl.trim() })}
-          >
-            Save Drive Link
-          </button>
-        </div>
-        {savedNotebookPath && (
-          <p className="muted" style={{ margin: '6px 0 0', fontSize: 12 }}>
-            Auto-saved pre-filled notebook: <code>{savedNotebookPath}</code>
-          </p>
-        )}
 
         {Object.keys(presets).length > 0 && (
           <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
@@ -405,11 +296,10 @@ export function ColabSetupPage({
               <button
                 className="btn"
                 onClick={() => {
-                  const targetUrl = colabDriveUrl.trim() || COLAB_NOTEBOOK_URL;
                   const electron = (window as any).aetherElectron;
-                  if (electron?.openChromeApp) electron.openChromeApp(targetUrl);
-                  else if (electron?.openExternal) electron.openExternal(targetUrl);
-                  else window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                  if (electron?.openChromeApp) electron.openChromeApp(COLAB_NOTEBOOK_URL);
+                  else if (electron?.openExternal) electron.openExternal(COLAB_NOTEBOOK_URL);
+                  else window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
                 }}
               >
                 <ExternalLink size={13} /> Re-open Colab Window
@@ -417,52 +307,10 @@ export function ColabSetupPage({
             </div>
           </div>
           {statusMsg && <p style={{ margin: '0 0 8px', fontSize: 13, color: '#93c5fd' }}>{statusMsg}</p>}
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-            <button className="btn btn-primary" onClick={downloadPrefilledNotebook}>
-              Download Pre-Filled .ipynb (Zero Copy-Paste)
-            </button>
-            <button
-              className="btn"
-              onClick={() => {
-                navigator.clipboard.writeText(ngrokToken);
-                setCopiedKey('token');
-              }}
-              disabled={!ngrokToken}
-            >
-              {copiedKey === 'token' ? '✓ Copied Token' : 'Copy ngrok Authtoken'}
-            </button>
-            <button
-              className="btn"
-              onClick={() => {
-                navigator.clipboard.writeText(ngrokDomain);
-                setCopiedKey('domain');
-              }}
-              disabled={!ngrokDomain}
-            >
-              {copiedKey === 'domain' ? '✓ Copied Domain' : `Copy Domain (${ngrokDomain || 'not set'})`}
-            </button>
-            <button
-              className="btn"
-              onClick={() => {
-                navigator.clipboard.writeText(selectedModel?.id || '');
-                setCopiedKey('model');
-              }}
-            >
-              {copiedKey === 'model' ? '✓ Copied Model' : `Copy Model (${selectedModel?.id})`}
-            </button>
-          </div>
-          {colabDriveUrl.trim() ? (
-            <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
-              <li>In the Chrome Colab window that just opened, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
-              <li>Click <strong>Play ▶</strong> — Aether will switch to <strong>● Model Online</strong> automatically once Colab finishes booting.</li>
-            </ol>
-          ) : (
-            <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
-              <li><strong>First-time only:</strong> In the Chrome Colab window, click <strong>File → Upload notebook</strong> and pick your auto-saved pre-filled file: <code>{savedNotebookPath || 'colab_local\\Aether_Colab_coding.ipynb'}</code>.</li>
-              <li>Click <strong>Copy to Drive</strong>, then paste that new Drive URL into <strong>My Saved Colab Drive Link</strong> above and click <strong>Save Drive Link</strong> (every time after this, you just hit Play ▶).</li>
-              <li>Click <strong>Runtime → Change runtime type → T4/L4 GPU → Save</strong>, then click <strong>Play ▶</strong>.</li>
-            </ol>
-          )}
+          <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
+            <li><strong>First time only:</strong> In Colab's left sidebar, click the <strong>🔑 (Secrets)</strong> icon, add <code>NGROK_AUTHTOKEN</code> and <code>NGROK_STATIC_DOMAIN</code>, and toggle <strong>Notebook access ON</strong>.</li>
+            <li><strong>Every time:</strong> Click <strong>Runtime → Change runtime type → T4/L4 GPU → Save</strong>, then click <strong>Play ▶</strong>. Aether will flip to <strong>● Model Online</strong> automatically.</li>
+          </ol>
         </div>
       )}
 
