@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../lib/api';
 import { CheckCircle2, Cpu, ExternalLink, FolderOpen, KeyRound, Search, ShieldCheck, Upload, Download } from 'lucide-react';
 
@@ -56,6 +56,29 @@ export function SetupWizardSection({
   const [davFiles, setDavFiles] = useState<{ path: string; sizeKB: number }[]>([]);
   const [davPassphrase, setDavPassphrase] = useState('');
   const [davStatus, setDavStatus] = useState('');
+  const [showColabWebview, setShowColabWebview] = useState(false);
+  const colabWebviewRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!showColabWebview) return;
+    const timer = setInterval(async () => {
+      const wv = colabWebviewRef.current;
+      if (!wv?.executeJavaScript) return;
+      try {
+        const text: string = await wv.executeJavaScript('document.body ? document.body.innerText : ""');
+        const match = text.match(/https:\/\/[a-zA-Z0-9-]+\.ngrok-free\.(?:dev|app)/);
+        if (match && match[0] !== cfg.colabUrl) {
+          const captured = match[0];
+          setCfg((prev) => ({ ...prev, colabUrl: captured }));
+          setTestResults((p) => ({ ...p, colab: `✓ Auto-captured Colab URL: ${captured}` }));
+          apiPost('/setup/config', { colabUrl: captured }).catch(() => {});
+        }
+      } catch {
+        // webview not ready yet
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [showColabWebview, cfg.colabUrl]);
 
   useEffect(() => {
     apiGet('/hardware/scan').then(setHw).catch(() => {});
@@ -268,13 +291,25 @@ export function SetupWizardSection({
           <li>Copy the public URL printed at the bottom of the cell and paste it below.</li>
         </ol>
         <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-          <button className="btn btn-primary" onClick={() => openExternalUrl(COLAB_GPU_NOTEBOOK_URL)}>
-            <ExternalLink size={13} /> Open Aether Colab GPU Notebook
+          <button className="btn btn-primary" onClick={() => setShowColabWebview((v) => !v)}>
+            {showColabWebview ? 'Hide Embedded Colab' : 'Open Colab Inside Aether (Auto-Capture URL)'}
+          </button>
+          <button className="btn" onClick={() => openExternalUrl(COLAB_GPU_NOTEBOOK_URL)}>
+            <ExternalLink size={13} /> Open in External Browser
           </button>
           <button className="btn" onClick={() => openExternalUrl(COLAB_TRAINER_NOTEBOOK_URL)}>
             <ExternalLink size={13} /> Open Style Trainer Notebook
           </button>
         </div>
+        {showColabWebview && (
+          <div style={{ marginBottom: 10, border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
+            <webview
+              ref={colabWebviewRef}
+              src={COLAB_GPU_NOTEBOOK_URL}
+              style={{ width: '100%', height: 460 }}
+            />
+          </div>
+        )}
         <div className="row" style={{ gap: 8 }}>
           <input
             className="input"
