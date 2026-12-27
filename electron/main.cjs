@@ -63,6 +63,24 @@ ipcMain.handle('open-external', async (_event, url) => {
   return true;
 });
 
+ipcMain.handle('open-chrome-app', async (_event, url) => {
+  const fs = require('fs');
+  const candidates = [
+    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  ];
+  const exe = candidates.find((p) => p && fs.existsSync(p));
+  if (exe) {
+    spawn(exe, [`--app=${url}`], { detached: true, stdio: 'ignore' }).unref();
+    return true;
+  }
+  await shell.openExternal(url);
+  return true;
+});
+
 ipcMain.handle('pick-model-file', async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
     title: 'Select Local Model Checkpoint (.safetensors / .ckpt / .gguf)',

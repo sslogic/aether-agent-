@@ -266,11 +266,21 @@ export function ColabSetupPage({
   async function runColabServerForModel(model: ColabCatalogModel) {
     setSelectedModel(model);
     setShowColab(true);
+    const targetUrl = colabDriveUrl.trim() || COLAB_NOTEBOOK_URL;
     setStatusMsg(
       colabDriveUrl.trim()
-        ? `Loaded your saved Google Drive Colab notebook for "${model.name}" below — just click Play (▶)!`
-        : `Auto-saved pre-filled .ipynb & loaded Google Colab below for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
+        ? `Opened your saved Google Drive Colab notebook in a Chrome app window for "${model.name}" — just click Play (▶)!`
+        : `Auto-saved pre-filled .ipynb & opened Google Colab in a Chrome app window for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`
     );
+
+    const electron = (window as any).aetherElectron;
+    if (electron?.openChromeApp) {
+      electron.openChromeApp(targetUrl).catch(() => {});
+    } else if (electron?.openExternal) {
+      electron.openExternal(targetUrl).catch(() => {});
+    } else {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
 
     // Auto-save pre-filled .ipynb locally into <InstallDir>\colab_local\
     apiPost<{ ok: boolean; path: string }>('/colab/save-notebook', {
@@ -395,12 +405,14 @@ export function ColabSetupPage({
               <button
                 className="btn"
                 onClick={() => {
+                  const targetUrl = colabDriveUrl.trim() || COLAB_NOTEBOOK_URL;
                   const electron = (window as any).aetherElectron;
-                  if (electron?.openExternal) electron.openExternal(COLAB_NOTEBOOK_URL);
-                  else window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
+                  if (electron?.openChromeApp) electron.openChromeApp(targetUrl);
+                  else if (electron?.openExternal) electron.openExternal(targetUrl);
+                  else window.open(targetUrl, '_blank', 'noopener,noreferrer');
                 }}
               >
-                <ExternalLink size={13} /> Re-open Colab in Browser
+                <ExternalLink size={13} /> Re-open Colab Window
               </button>
             </div>
           </div>
@@ -440,24 +452,17 @@ export function ColabSetupPage({
             </button>
           </div>
           {colabDriveUrl.trim() ? (
-            <ol style={{ margin: '0 0 10px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
-              <li>In Google Colab below, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
+            <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
+              <li>In the Chrome Colab window that just opened, click <strong>Runtime → Change runtime type → T4 GPU (or L4) → Save</strong>.</li>
               <li>Click <strong>Play ▶</strong> — Aether will switch to <strong>● Model Online</strong> automatically once Colab finishes booting.</li>
             </ol>
           ) : (
-            <ol style={{ margin: '0 0 10px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
-              <li><strong>First-time only:</strong> In Colab below, click <strong>File → Upload notebook</strong> and pick your auto-saved pre-filled file: <code>{savedNotebookPath || 'colab_local\\Aether_Colab_coding.ipynb'}</code>.</li>
+            <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
+              <li><strong>First-time only:</strong> In the Chrome Colab window, click <strong>File → Upload notebook</strong> and pick your auto-saved pre-filled file: <code>{savedNotebookPath || 'colab_local\\Aether_Colab_coding.ipynb'}</code>.</li>
               <li>Click <strong>Copy to Drive</strong>, then paste that new Drive URL into <strong>My Saved Colab Drive Link</strong> above and click <strong>Save Drive Link</strong> (every time after this, you just hit Play ▶).</li>
               <li>Click <strong>Runtime → Change runtime type → T4/L4 GPU → Save</strong>, then click <strong>Play ▶</strong>.</li>
             </ol>
           )}
-          <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
-            <webview
-              ref={webviewRef}
-              src={colabDriveUrl.trim() || COLAB_NOTEBOOK_URL}
-              style={{ width: '100%', height: 540 }}
-            />
-          </div>
         </div>
       )}
 
