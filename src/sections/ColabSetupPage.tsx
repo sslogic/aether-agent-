@@ -18,7 +18,7 @@ export interface ColabCatalogModel {
 
 export const COLAB_MODEL_CATALOG: ColabCatalogModel[] = [
   {
-    id: 'mradermacher/Qwen4-35B-A3B-abliterated-GGUF',
+    id: 'hf.co/mradermacher/Qwen4-35B-A3B-abliterated-GGUF:IQ4_XS',
     name: 'Qwen4 35B-A3B (Abliterated)',
     type: 'coding',
     uncensored: true,
@@ -138,6 +138,9 @@ export function ColabSetupPage({
   const [selectedModel, setSelectedModel] = useState<ColabCatalogModel | null>(COLAB_MODEL_CATALOG[0]);
   const [presets, setPresets] = useState<Record<string, { modelId: string; name: string; endpoint: string }>>({});
   const [colabUrl, setColabUrl] = useState('');
+  const [ngrokToken, setNgrokToken] = useState('');
+  const [ngrokDomain, setNgrokDomain] = useState('');
+  const [copied, setCopied] = useState('');
   const [online, setOnline] = useState(false);
   const [showColab, setShowColab] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -151,6 +154,8 @@ export function ColabSetupPage({
     apiGet<any>('/setup/config')
       .then((c) => {
         if (c?.colabUrl) setColabUrl(c.colabUrl);
+        if (c?.ngrokToken) setNgrokToken(c.ngrokToken);
+        if (c?.ngrokDomain) setNgrokDomain(c.ngrokDomain);
       })
       .catch(() => {});
     apiGet<any>('/store/colab_presets')
@@ -207,8 +212,9 @@ export function ColabSetupPage({
     setStatusMsg(`Opened Google Colab in Chrome for "${model.name}" (assigned to: ${model.targetSections.join(', ')}).`);
 
     const electron = (window as any).aetherElectron;
+    const guideData = { ngrokToken, ngrokDomain, modelId: model.id };
     if (electron?.openChromeApp) {
-      electron.openChromeApp(COLAB_NOTEBOOK_URL).catch(() => {});
+      electron.openChromeApp(COLAB_NOTEBOOK_URL, guideData).catch(() => {});
     } else if (electron?.openExternal) {
       electron.openExternal(COLAB_NOTEBOOK_URL).catch(() => {});
     } else {
@@ -297,16 +303,42 @@ export function ColabSetupPage({
                 className="btn"
                 onClick={() => {
                   const electron = (window as any).aetherElectron;
-                  if (electron?.openChromeApp) electron.openChromeApp(COLAB_NOTEBOOK_URL);
+                  const guideData = { ngrokToken, ngrokDomain, modelId: selectedModel?.id || '' };
+                  if (electron?.openChromeApp) electron.openChromeApp(COLAB_NOTEBOOK_URL, guideData);
                   else if (electron?.openExternal) electron.openExternal(COLAB_NOTEBOOK_URL);
                   else window.open(COLAB_NOTEBOOK_URL, '_blank', 'noopener,noreferrer');
                 }}
               >
-                <ExternalLink size={13} /> Re-open Colab Window
+                <ExternalLink size={13} /> Re-open Colab + Guide
               </button>
             </div>
           </div>
           {statusMsg && <p style={{ margin: '0 0 8px', fontSize: 13, color: '#93c5fd' }}>{statusMsg}</p>}
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+            <button
+              className="btn"
+              style={{ fontSize: 12, padding: '4px 9px' }}
+              onClick={() => { navigator.clipboard.writeText(ngrokToken); setCopied('tok'); }}
+              disabled={!ngrokToken}
+            >
+              {copied === 'tok' ? '✓ Copied Token' : 'Copy NGROK_AUTHTOKEN'}
+            </button>
+            <button
+              className="btn"
+              style={{ fontSize: 12, padding: '4px 9px' }}
+              onClick={() => { navigator.clipboard.writeText(ngrokDomain); setCopied('dom'); }}
+              disabled={!ngrokDomain}
+            >
+              {copied === 'dom' ? '✓ Copied Domain' : `Copy NGROK_STATIC_DOMAIN`}
+            </button>
+            <button
+              className="btn"
+              style={{ fontSize: 12, padding: '4px 9px' }}
+              onClick={() => { navigator.clipboard.writeText(selectedModel?.id || ''); setCopied('mod'); }}
+            >
+              {copied === 'mod' ? '✓ Copied Model' : `Copy Model (${selectedModel?.id})`}
+            </button>
+          </div>
           <ol style={{ margin: '0 0 8px', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 }}>
             <li><strong>First time only:</strong> In Colab's left sidebar, click the <strong>🔑 (Secrets)</strong> icon, add <code>NGROK_AUTHTOKEN</code> and <code>NGROK_STATIC_DOMAIN</code>, and toggle <strong>Notebook access ON</strong>.</li>
             <li><strong>Every time:</strong> Click <strong>Runtime → Change runtime type → T4/L4 GPU → Save</strong>, then click <strong>Play ▶</strong>. Aether will flip to <strong>● Model Online</strong> automatically.</li>

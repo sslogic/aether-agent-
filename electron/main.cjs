@@ -63,8 +63,16 @@ ipcMain.handle('open-external', async (_event, url) => {
   return true;
 });
 
-ipcMain.handle('open-chrome-app', async (_event, url) => {
+let colabGuideWindow = null;
+
+ipcMain.handle('open-chrome-app', async (_event, url, guideData = {}) => {
   const fs = require('fs');
+  const { screen } = require('electron');
+  const { workArea } = screen.getPrimaryDisplay();
+  const leftW = Math.floor(workArea.width * 0.62);
+  const rightW = workArea.width - leftW;
+
+  // 1. Open Chrome Colab on the LEFT side (65% width)
   const candidates = [
     path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
     path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
@@ -74,10 +82,86 @@ ipcMain.handle('open-chrome-app', async (_event, url) => {
   ];
   const exe = candidates.find((p) => p && fs.existsSync(p));
   if (exe) {
-    spawn(exe, [`--app=${url}`], { detached: true, stdio: 'ignore' }).unref();
-    return true;
+    spawn(
+      exe,
+      [
+        `--app=${url}`,
+        `--window-position=${workArea.x},${workArea.y}`,
+        `--window-size=${leftW},${workArea.height}`,
+      ],
+      { detached: true, stdio: 'ignore' }
+    ).unref();
+  } else {
+    await shell.openExternal(url);
   }
-  await shell.openExternal(url);
+
+  // 2. Open Step-by-Step Guide popup on the RIGHT side (35% width)
+  if (colabGuideWindow && !colabGuideWindow.isDestroyed()) {
+    colabGuideWindow.close();
+  }
+  const { ngrokToken = '', ngrokDomain = '', modelId = '' } = guideData || {};
+  const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '&lt;');
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Aether Colab Setup Guide</title>
+  <style>
+    body { margin:0; padding:18px; background:#0b1220; color:#e2e8f0; font-family:Segoe UI,sans-serif; font-size:13px; line-height:1.55; }
+    h2 { margin:0 0 10px; font-size:16px; color:#38bdf8; }
+    .step { background:#111b2e; border:1px solid #1e293b; border-radius:8px; padding:10px 12px; margin-bottom:8px; }
+    .num { display:inline-block; background:#2563eb; color:#fff; border-radius:999px; width:20px; height:20px; text-align:center; font-weight:700; font-size:12px; margin-right:6px; line-height:20px; }
+    button { margin-top:6px; background:#2563eb; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; font-weight:600; }
+    button:hover { background:#1d4ed8; }
+    button.copied { background:#16a34a; }
+    code { background:#0f172a; padding:2px 5px; border-radius:4px; color:#93c5fd; }
+  </style></head><body>
+    <h2>Colab Step-by-Step Guide</h2>
+    <div class="step"><span class="num">1</span>Click the <strong>Secrets</strong> button (<strong>🔑 key icon</strong> on the left sidebar of Colab).</div>
+    <div class="step"><span class="num">2</span>Click <strong>+ Add new secret</strong>.</div>
+    <div class="step"><span class="num">3</span>Copy the secret name below, then paste (<code>Ctrl + V</code>) into the <strong>Name</strong> box:<br>
+      <button onclick="cp(this, 'NGROK_AUTHTOKEN')">Copy NGROK_AUTHTOKEN</button></div>
+    <div class="step"><span class="num">4</span>Copy your ngrok token below, paste (<code>Ctrl + V</code>) into the <strong>Value</strong> box, and flip <strong>Notebook access ON</strong>:<br>
+      <button onclick="cp(this, '${esc(ngrokToken)}')">Copy Your ngrok Token</button></div>
+    <div class="step"><span class="num">5</span>Click <strong>+ Add new secret</strong> again.</div>
+    <div class="step"><span class="num">6</span>Copy the secret name below, then paste (<code>Ctrl + V</code>) into the <strong>Name</strong> box:<br>
+      <button onclick="cp(this, 'NGROK_STATIC_DOMAIN')">Copy NGROK_STATIC_DOMAIN</button></div>
+    <div class="step"><span class="num">7</span>Copy your ngrok domain below, paste (<code>Ctrl + V</code>) into the <strong>Value</strong> box, and flip <strong>Notebook access ON</strong>:<br>
+      <button onclick="cp(this, '${esc(ngrokDomain)}')">Copy Your ngrok Domain</button></div>
+    <div class="step"><span class="num">8</span>Copy the model name below, then paste (<code>Ctrl + V</code>) into the <strong>MODEL_NAME</strong> box on the Colab card:<br>
+      <button onclick="cp(this, '${esc(modelId)}')">Copy Model (${esc(modelId || 'none')})</button></div>
+    <div class="step"><span class="num">9</span>Click <strong>Runtime → Change runtime type → T4/L4 GPU → Save</strong>, then click <strong>Play ▶</strong>!</div>
+    <script>
+      function cp(btn, val) {
+        const ta = document.createElement('textarea');
+        ta.value = val;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        const orig = btn.textContent;
+        btn.textContent = '✓ Copied!';
+        btn.classList.add('copied');
+        setTimeout(() => { btn.textContent = orig; btn.classList.remove('copied'); }, 1500);
+      }
+    </script>
+  </body></html>`;
+
+  colabGuideWindow = new BrowserWindow({
+    x: workArea.x + leftW,
+    y: workArea.y,
+    width: rightW,
+    height: workArea.height,
+    title: 'Aether Colab Setup Guide',
+    backgroundColor: '#0b1220',
+    alwaysOnTop: true,
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false },
+  });
+  colabGuideWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+  colabGuideWindow.on('closed', () => {
+    colabGuideWindow = null;
+  });
   return true;
 });
 
