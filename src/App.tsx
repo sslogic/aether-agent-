@@ -15,8 +15,14 @@ import {
   Code2,
   Rocket,
   Plug,
+  Globe,
+  Shield,
+  Images,
+  Upload,
+  X,
 } from 'lucide-react';
 import { apiGet, apiPost } from './lib/api';
+import { ImportedAttachment, formatAttachmentsForPrompt, readFileAsAttachment } from './lib/importBridge';
 import { HardwareScannerSection, ModelHubSection, SectionModelMap } from './sections/ModelsAndHardware';
 import { ColabSetupPage, ColabModelType } from './sections/ColabSetupPage';
 import { SetupWizardSection } from './sections/SetupWizard';
@@ -27,6 +33,10 @@ import { OsintAndFaceSection } from './sections/OsintAndFace';
 import { MediaStudioSection, BrainstormingSection } from './sections/MediaAndBrainstorm';
 import { CodingStudioSection, FeatureIntegratorSection } from './sections/CodingStudio';
 import { ObsidianAndMcpSection } from './sections/ObsidianAndMcp';
+import { DeepResearchSection } from './sections/DeepResearch';
+import { SecurityCenterSection } from './sections/SecurityCenter';
+import { ImageGalleryEditorSection } from './sections/ImageGalleryEditor';
+import { GalleryPickerModal } from './sections/GalleryPickerModal';
 
 type TabId =
   | 'wizard'
@@ -39,7 +49,10 @@ type TabId =
   | 'coding'
   | 'integrator'
   | 'media'
+  | 'gallery'
   | 'osint'
+  | 'research'
+  | 'security'
   | 'journal'
   | 'books'
   | 'roleplay'
@@ -133,6 +146,13 @@ export function App() {
   }
   const [chatInput, setChatInput] = useState('');
   const [chatHistory, setChatHistory] = useState<{ role: 'user' | 'assistant'; content: string }[]>([]);
+  const [chatAttachments, setChatAttachments] = useState<ImportedAttachment[]>([]);
+  const [chatGalleryOpen, setChatGalleryOpen] = useState(false);
+  const [pendingDocsImport, setPendingDocsImport] = useState<ImportedAttachment | null>(null);
+  const [pendingCodingImport, setPendingCodingImport] = useState<ImportedAttachment | null>(null);
+  const [pendingDocsImage, setPendingDocsImage] = useState<any>(null);
+  const [pendingCodingImage, setPendingCodingImage] = useState<any>(null);
+  const chatFileInputRef = React.useRef<HTMLInputElement>(null);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatElapsed, setChatElapsed] = useState(0);
   const [useObsidianMemory, setUseObsidianMemory] = useState(true);
@@ -197,13 +217,16 @@ export function App() {
 
   async function sendChat(approvedIds: string[] = []) {
     const isApprovalResume = approvedIds.length > 0;
-    if (!isApprovalResume && (!chatInput.trim() || chatBusy)) return;
+    const attachBlock = formatAttachmentsForPrompt(chatAttachments);
+    const composedMessage = [chatInput.trim(), attachBlock].filter(Boolean).join('\n\n').trim();
+    if (!isApprovalResume && (!composedMessage || chatBusy)) return;
     const nextHistory = isApprovalResume
       ? chatHistory
-      : [...chatHistory, { role: 'user' as const, content: chatInput.trim() }];
+      : [...chatHistory, { role: 'user' as const, content: composedMessage }];
     if (!isApprovalResume) {
       setChatHistory(nextHistory);
       setChatInput('');
+      setChatAttachments([]);
     }
     setPendingApprovals([]);
     setChatBusy(true);
@@ -262,6 +285,9 @@ export function App() {
         <button className={`nav-btn ${tab === 'plugins' ? 'active' : ''}`} onClick={() => setTab('plugins')}>
           <Plug size={16} /> Obsidian &amp; MCP
         </button>
+        <button className={`nav-btn ${tab === 'security' ? 'active' : ''}`} onClick={() => setTab('security')}>
+          <Shield size={16} /> Security Center
+        </button>
 
         <div className="nav-group-label">Coding & Self-Upgrade</div>
         <button className={`nav-btn ${tab === 'coding' ? 'active' : ''}`} onClick={() => setTab('coding')}>
@@ -277,6 +303,9 @@ export function App() {
         </button>
         <button className={`nav-btn ${tab === 'media' ? 'active' : ''}`} onClick={() => setTab('media')}>
           <Image size={16} /> Image & Video
+        </button>
+        <button className={`nav-btn ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>
+          <Images size={16} /> Gallery &amp; Photo Editor
         </button>
         <button className={`nav-btn ${tab === 'brainstorm' ? 'active' : ''}`} onClick={() => setTab('brainstorm')}>
           <Lightbulb size={16} /> Brainstorming
@@ -298,6 +327,9 @@ export function App() {
         <button className={`nav-btn ${tab === 'osint' ? 'active' : ''}`} onClick={() => setTab('osint')}>
           <ScanFace size={16} /> OSINT & Face Rec
         </button>
+        <button className={`nav-btn ${tab === 'research' ? 'active' : ''}`} onClick={() => setTab('research')}>
+          <Globe size={16} /> Deep Research
+        </button>
       </aside>
 
       <main className="main-area">
@@ -307,9 +339,15 @@ export function App() {
               ? 'Docs & Sheets (2-in-1)'
               : tab === 'osint'
                 ? 'OSINT & Facial Recognition'
-                : tab === 'media'
-                  ? 'Image & Video Creator'
-                  : tab}
+                : tab === 'research'
+                  ? 'Deep Research'
+                  : tab === 'security'
+                    ? 'Security Center'
+                    : tab === 'media'
+                      ? 'Image & Video Creator'
+                      : tab === 'gallery'
+                        ? 'Image Gallery & Photo Editor'
+                        : tab}
           </div>
           <div className="row">
             {activeDl && (
@@ -372,13 +410,65 @@ export function App() {
               initialTypeFilter={colabFilter}
             />
           )}
-          {tab === 'docs' && <DocsAndSheetsSection />}
-          {tab === 'coding' && <CodingStudioSection />}
+          {tab === 'docs' && (
+            <DocsAndSheetsSection
+              pendingImport={pendingDocsImport}
+              onConsumeImport={() => setPendingDocsImport(null)}
+              pendingGalleryImage={pendingDocsImage}
+              onConsumeGalleryImage={() => setPendingDocsImage(null)}
+            />
+          )}
+          {tab === 'coding' && (
+            <CodingStudioSection
+              pendingImport={pendingCodingImport}
+              onConsumeImport={() => setPendingCodingImport(null)}
+              pendingGalleryImage={pendingCodingImage}
+              onConsumeGalleryImage={() => setPendingCodingImage(null)}
+            />
+          )}
           {tab === 'integrator' && <FeatureIntegratorSection />}
           {tab === 'media' && <MediaStudioSection />}
+          {tab === 'gallery' && (
+            <ImageGalleryEditorSection
+              onImportToChat={(item) => {
+                const title = item?.title || item?.name || 'Gallery Image';
+                const url = item?.imageUrl || item?.url || item?.dataUrl || '';
+                if (item?.kind === 'image') {
+                  setChatAttachments((prev) => [...prev, item]);
+                } else if (url) {
+                  setChatInput((prev) => `${prev ? `${prev}\n` : ''}![${title}](${url})`);
+                }
+                setTab('chat');
+              }}
+              onImportToDocs={(item) => {
+                setPendingDocsImage(item);
+                setTab('docs');
+              }}
+              onImportToCoding={(item) => {
+                setPendingCodingImage(item);
+                setTab('coding');
+              }}
+            />
+          )}
           {tab === 'osint' && (
             <OsintAndFaceSection sectionModels={sectionModels} onSaveSectionModels={saveSectionModels} />
           )}
+          {tab === 'research' && (
+            <DeepResearchSection
+              sectionModels={sectionModels}
+              onSaveSectionModels={saveSectionModels}
+              onSpinoffToChat={(report) => {
+                setChatHistory([
+                  {
+                    role: 'assistant',
+                    content: `Loaded Deep Research report: **${report.query || report.question || report.title || 'Report'}**\n\n${report.report || report.markdown || report.content || ''}`,
+                  },
+                ]);
+                setTab('chat');
+              }}
+            />
+          )}
+          {tab === 'security' && <SecurityCenterSection />}
           {tab === 'journal' && <JournalSection />}
           {tab === 'books' && <BookStudioSection />}
           {tab === 'roleplay' && <CreativeWritingStudioSection initialTab="roleplay" />}
@@ -471,7 +561,35 @@ export function App() {
                   </div>
                 </div>
               )}
-              <div className="row" style={{ marginTop: 10 }}>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                <input
+                  ref={chatFileInputRef}
+                  type="file"
+                  multiple
+                  style={{ display: 'none' }}
+                  onChange={async (e) => {
+                    const files = Array.from(e.target.files || []);
+                    for (const f of files) {
+                      const att = await readFileAsAttachment(f);
+                      setChatAttachments((prev) => [...prev, att]);
+                    }
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <button className="btn" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => chatFileInputRef.current?.click()}>
+                  <Upload size={13} /> Import File
+                </button>
+                <button className="btn" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => setChatGalleryOpen(true)}>
+                  <Images size={13} /> Import from Gallery
+                </button>
+                {chatAttachments.map((att) => (
+                  <span key={att.id} className="badge badge-blue" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+                    {att.kind === 'image' ? '🖼' : '📄'} {att.name}
+                    <X size={11} style={{ cursor: 'pointer' }} onClick={() => setChatAttachments((p) => p.filter((x) => x.id !== att.id))} />
+                  </span>
+                ))}
+              </div>
+              <div className="row" style={{ marginTop: 8 }}>
                 <input
                   className="input"
                   style={{ flex: 1 }}
@@ -484,6 +602,12 @@ export function App() {
                   <Send size={14} /> {chatBusy ? '...' : 'Send'}
                 </button>
               </div>
+              <GalleryPickerModal
+                open={chatGalleryOpen}
+                onClose={() => setChatGalleryOpen(false)}
+                onSelect={(att) => setChatAttachments((prev) => [...prev, att])}
+                title="Import Image into Agent Chat"
+              />
             </div>
           )}
         </div>

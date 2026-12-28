@@ -10,7 +10,25 @@ import { createStore } from './store.mjs';
 import { createSshTunnelManager } from './ssh-tunnel.mjs';
 import { createModelDownloadManager } from './model-downloads.mjs';
 import { createMediaJobManager } from './media-jobs.mjs';
-import { loadSearchResources, saveSearchResources, runOsintCrawl } from './osint-engine.mjs';
+import {
+  loadSearchResources,
+  saveSearchResources,
+  runOsintCrawl,
+  runMultiProviderSearch,
+  runDomainRecon,
+} from './osint-engine.mjs';
+import {
+  createSecurityManager,
+  validatePublicHttpUrl,
+  scanPromptText,
+  untrustedContextMessage,
+  UNTRUSTED_CONTEXT_POLICY,
+} from './security.mjs';
+import { createDeepResearchEngine } from './deep-research.mjs';
+import { createSearchLearner } from './search-learning.mjs';
+import { createAgentMemoryManager } from './agent-memory.mjs';
+import { createGalleryManager } from './gallery.mjs';
+import { runCodeSnippet, createDevServerManager } from './code-runner.mjs';
 import { ensureUserAetherFolders, syncCollectionToUserDocs } from './user-files.mjs';
 import { providerChatCompletion, readSetupConfig } from './providers.mjs';
 import {
@@ -41,6 +59,8 @@ import {
   writeWorkspaceFile,
   createProject,
   runWorkspaceCommand,
+  searchWorkspaceFiles,
+  previewFileDiff,
 } from './coding-agent.mjs';
 
 import os from 'os';
@@ -77,6 +97,7 @@ const DEFAULT_SECTION_MODELS = {
   books: { provider: 'llama.cpp', endpoint: 'http://127.0.0.1:8080/v1', model: 'Qwen3-30B-A3B-MoE-IQ4_XS' },
   brainstorm: { provider: 'llama.cpp', endpoint: 'http://127.0.0.1:8080/v1', model: 'Qwen3-14B-Q4_K_M' },
   coding: { provider: 'llama.cpp', endpoint: 'http://127.0.0.1:8080/v1', model: 'Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf' },
+  research: { provider: 'llama.cpp', endpoint: 'http://127.0.0.1:8080/v1', model: 'Qwen2.5-7B-Instruct-Q4_K_M' },
   image: { provider: 'c-test', endpoint: 'http://127.0.0.1:7860', model: 'Flux.1-Dev-GGUF-Q4_K_S' },
   video: { provider: 'c-test', endpoint: 'http://127.0.0.1:7861', model: 'Wan-2.1-1.3B-GGUF-Q4' },
 };
@@ -96,6 +117,34 @@ const store = createStore(DATA_DIR, {
 });
 const { readJson, writeJson } = store;
 const mcpManager = createMcpManager({ getServers: () => store.getCollection('mcp_servers') });
+const securityManager = createSecurityManager(store);
+const agentMemory = createAgentMemoryManager(store, { securityManager });
+const searchLearner = createSearchLearner(store);
+const galleryManager = createGalleryManager({ dataDir: DATA_DIR, store });
+const devServerManager = createDevServerManager();
+const deepResearch = createDeepResearchEngine({
+  store,
+  runCompletion: async ({ section = 'research', messages = [], temperature = 0.3 }) => {
+    const sectionModels = readJson('section_models', DEFAULT_SECTION_MODELS);
+    const cfg = sectionModels[section] || sectionModels.research || sectionModels.chat;
+    const setupCfg = readSetupConfig();
+    const result = await providerChatCompletion({
+      provider: cfg.provider,
+      endpoint: cfg.endpoint,
+      model: cfg.model,
+      messages,
+      temperature,
+      section,
+      setupConfig: setupCfg,
+    });
+    return result?.content || '';
+  },
+  securityManager,
+  searchLearner,
+  searchFn: async (query, opts) => {
+    return runMultiProviderSearch(query, { ...(opts || {}), searchLearner });
+  },
+});
 
 const sshTunnel = createSshTunnelManager();
 const modelDownloads = createModelDownloadManager({ modelsDir: MODELS_DIR });
@@ -110,7 +159,8 @@ const mediaJobs = createMediaJobManager({
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '40mb' }));
+app.use('/outputs', express.static(OUTPUTS_DIR));
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, time: new Date().toISOString() });
@@ -209,6 +259,7 @@ app.post('/api/llama/chat', async (req, res) => {
       model: reqModel,
       endpoint: reqEndpoint,
       useObsidianMemory = true,
+      useAgentMemory = true,
       useMcpTools = true,
       approvedToolCallIds = [],
       approveAllTools = false,
@@ -222,9 +273,20 @@ app.post('/api/llama/chat', async (req, res) => {
     const model = reqModel || cfg.model;
     const endpoint = reqEndpoint || cfg.endpoint;
 
-    // 1. Passive Obsidian memory injection
+    // 1. Passive Obsidian memory injection & Prompt Guard scan
     const workingMessages = Array.isArray(messages) ? [...messages] : [];
     const lastUserMsg = [...workingMessages].reverse().find((m) => m.role === 'user')?.content || '';
+    if (securityManager.getPolicy().promptGuardEnabled && typeof lastUserMsg === 'string' && lastUserMsg.trim()) {
+      const scan = scanPromptText(lastUserMsg);
+      if (scan.riskLevel && scan.riskLevel !== 'none' && scan.riskLevel !== 'low') {
+        securityManager.recordAudit({
+          category: 'prompt_guard',
+          action: 'suspicious_prompt_detected',
+          detail: `Risk=${scan.riskLevel}; findings=${scan.findings.map((f) => f.type).join(', ')}`,
+          severity: scan.riskLevel === 'high' ? 'warn' : 'info',
+        });
+      }
+    }
     let injectedMemories = [];
     if (useObsidianMemory && obsCfg.enabled && obsCfg.memoryEnabled && typeof lastUserMsg === 'string' && lastUserMsg.trim()) {
       injectedMemories = searchVaultNotes({ vaultPath: obsCfg.vaultPath, query: lastUserMsg, limit: 4 });
@@ -235,6 +297,16 @@ app.post('/api/llama/chat', async (req, res) => {
         workingMessages.unshift({
           role: 'system',
           content: `Relevant notes from the user's Obsidian Vault (use as enhanced memory when helpful):\n\n${memBlock}`,
+        });
+      }
+    }
+
+    if (useAgentMemory !== false) {
+      const agentMemBlock = agentMemory.buildSystemPromptBlock(typeof lastUserMsg === 'string' ? lastUserMsg : '');
+      if (agentMemBlock) {
+        workingMessages.unshift({
+          role: 'system',
+          content: agentMemBlock,
         });
       }
     }
@@ -266,12 +338,55 @@ app.post('/api/llama/chat', async (req, res) => {
 
       if (!finalResult.toolCalls || finalResult.toolCalls.length === 0) break;
 
-      // Check approval policy
-      const unapproved = finalResult.toolCalls.filter((tc) => {
+      // Check approval policy via SecurityManager
+      const hasUntrustedContext = workingMessages.some((m) => Boolean(m?.metadata?.toolGateUntrusted));
+      const denied = [];
+      const unapproved = [];
+      for (const tc of finalResult.toolCalls) {
         const def = toolMap.get(tc.name);
-        if (!def) return false;
-        return def.requiresApproval && !approveAllTools && !approvedSet.has(tc.id);
-      });
+        if (!def) continue;
+        const evalResult = securityManager.evaluateToolCall({
+          toolName: tc.name,
+          serverName: def.serverName || 'obsidian',
+          isMutating: Boolean(def.requiresApproval),
+          isSensitive: Boolean(def.isSensitive),
+          hasUntrustedContext,
+        });
+        if (evalResult.decision === 'deny') {
+          denied.push({ tc, reason: evalResult.reason });
+        } else if (evalResult.decision === 'ask' && !approveAllTools && !approvedSet.has(tc.id)) {
+          unapproved.push(tc);
+        }
+      }
+
+      if (denied.length > 0) {
+        securityManager.recordAudit({
+          category: 'tool_policy',
+          action: 'tool_denied',
+          detail: denied.map((d) => `${d.tc.name}: ${d.reason}`).join('; '),
+          severity: 'warn',
+        });
+        workingMessages.push({
+          role: 'assistant',
+          content: finalResult.content || '',
+          tool_calls: finalResult.toolCalls,
+        });
+        for (const { tc, reason } of denied) {
+          toolTraces.push({
+            id: tc.id,
+            name: tc.name,
+            source: toolMap.get(tc.name)?.serverName || 'obsidian',
+            arguments: tc.arguments,
+            status: `denied: ${reason}`,
+          });
+          workingMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify({ ok: false, error: reason }),
+          });
+        }
+        continue;
+      }
 
       if (unapproved.length > 0) {
         return res.json({
@@ -611,6 +726,148 @@ app.post('/api/osint/crawl', async (req, res) => {
   }
 });
 
+app.post('/api/osint/recon', async (req, res) => {
+  try {
+    const target = String(req.body?.target || '').trim();
+    if (!target) return res.status(400).json({ error: 'target is required' });
+    const result = await runDomainRecon(target);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/osint/search', async (req, res) => {
+  try {
+    const query = String(req.body?.query || '').trim();
+    if (!query) return res.status(400).json({ error: 'query is required' });
+    const result = await runMultiProviderSearch(query, { ...(req.body || {}), searchLearner });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Security Center API
+app.get('/api/security/policy', (_req, res) => {
+  res.json(securityManager.getPolicy());
+});
+
+app.post('/api/security/policy', (req, res) => {
+  try {
+    const updated = securityManager.setPolicy(req.body || {});
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/security/check-url', async (req, res) => {
+  try {
+    const url = String(req.body?.url || '').trim();
+    if (!url) return res.status(400).json({ error: 'url is required' });
+    const policy = securityManager.getPolicy();
+    const result = await validatePublicHttpUrl(url, { allowPrivate: !policy.blockPrivateUrls });
+    res.json({ ...result, allowed: Boolean(result.ok), resolvedIps: result.addresses || [] });
+  } catch (err) {
+    res.status(500).json({ allowed: false, reason: err.message });
+  }
+});
+
+app.post('/api/security/scan-prompt', (req, res) => {
+  const result = scanPromptText(req.body?.text || '');
+  res.json(result);
+});
+
+app.get('/api/security/audit', (req, res) => {
+  const limit = Number(req.query.limit) || 100;
+  res.json({ entries: securityManager.getAuditLog(limit), policyHeader: UNTRUSTED_CONTEXT_POLICY });
+});
+
+app.post('/api/security/wipe', (req, res) => {
+  const collections = Array.isArray(req.body?.collections) ? req.body.collections : [];
+  const wiped = [];
+  for (const c of collections) {
+    if (typeof c === 'string' && store.isAllowedCollection(c)) {
+      store.setCollection(c, []);
+      wiped.push(c);
+    }
+  }
+  securityManager.recordAudit({
+    category: 'data_wipe',
+    action: 'collections_wiped',
+    detail: wiped.length > 0 ? `Wiped collections: ${wiped.join(', ')}` : 'No valid collections specified',
+    severity: wiped.length > 0 ? 'warn' : 'info',
+  });
+  res.json({ ok: true, wiped });
+});
+
+// Deep Research Engine API
+app.post('/api/research/start', (req, res) => {
+  try {
+    const job = deepResearch.startJob(req.body || {});
+    res.json(job);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/research/active', (_req, res) => {
+  res.json({ jobs: deepResearch.listActiveJobs() });
+});
+
+app.get('/api/research/status/:id', (req, res) => {
+  const status = deepResearch.getJobStatus(req.params.id);
+  if (!status) return res.status(404).json({ error: 'Research job not found' });
+  res.json(status);
+});
+
+app.get('/api/research/stream/:id', (req, res) => {
+  const { id } = req.params;
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  let closed = false;
+  const emitStatus = () => {
+    if (closed) return;
+    const status = deepResearch.getJobStatus(id);
+    if (!status) {
+      res.write(`data: ${JSON.stringify({ id, status: 'error', error: 'Job not found' })}\n\n`);
+      clearInterval(timer);
+      res.end();
+      return;
+    }
+    res.write(`data: ${JSON.stringify(status)}\n\n`);
+    if (['completed', 'cancelled', 'error'].includes(status.status)) {
+      clearInterval(timer);
+      res.end();
+    }
+  };
+
+  const timer = setInterval(emitStatus, 1000);
+  req.on('close', () => {
+    closed = true;
+    clearInterval(timer);
+  });
+  emitStatus();
+});
+
+app.post('/api/research/cancel/:id', (req, res) => {
+  res.json(deepResearch.cancelJob(req.params.id));
+});
+
+app.get('/api/research/reports', (req, res) => {
+  const search = typeof req.query.search === 'string' ? req.query.search : '';
+  const category = typeof req.query.category === 'string' ? req.query.category : '';
+  res.json({ reports: deepResearch.listReports({ search, category }) });
+});
+
+app.post('/api/research/delete/:id', (req, res) => {
+  res.json(deepResearch.deleteReport(req.params.id));
+});
+
 // External local apps bridge (Install Directory outputs & brainstorm)
 app.get('/api/external/apps', (_req, res) => {
   const mediaFiles = fs.existsSync(OUTPUTS_DIR) ? fs.readdirSync(OUTPUTS_DIR).slice(0, 30) : [];
@@ -848,6 +1105,26 @@ app.post('/api/code/run', async (req, res) => {
   res.json(result);
 });
 
+app.get('/api/code/search', (req, res) => {
+  try {
+    const dir = String(req.query.dir || '');
+    const q = String(req.query.q || '');
+    res.json(searchWorkspaceFiles(dir, q));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/code/diff', (req, res) => {
+  try {
+    const { path: filePath, content, target, replacement } = req.body || {};
+    if (!filePath) return res.status(400).json({ error: 'path required' });
+    res.json(previewFileDiff(filePath, { content, target, replacement }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.get('/api/media/outputs', (_req, res) => {
   res.json(mediaJobs.listOutputs());
 });
@@ -958,6 +1235,165 @@ app.post('/api/mcp/call', async (req, res) => {
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
+});
+
+// =========================================================================
+// Search Learning API (Odysseus-inspired adaptive ranking & query analytics)
+// =========================================================================
+app.get('/api/search/learning', (_req, res) => {
+  res.json(searchLearner.getStats());
+});
+
+app.get('/api/search/learning/stats', (_req, res) => {
+  res.json(searchLearner.getStats());
+});
+
+app.post('/api/search/feedback', (req, res) => {
+  try {
+    const result = searchLearner.recordOutcome(req.body || {});
+    res.json({ ok: true, result, stats: searchLearner.getStats() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/search/learning/reset', (_req, res) => {
+  searchLearner.resetLearning();
+  res.json({ ok: true, stats: searchLearner.getStats() });
+});
+
+// =========================================================================
+// Image Gallery & Photo Editor API (Odysseus-inspired)
+// =========================================================================
+app.get('/api/gallery', (req, res) => {
+  const items = galleryManager.listItems({
+    search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    tag: typeof req.query.tag === 'string' ? req.query.tag : undefined,
+  });
+  res.json({ items });
+});
+
+app.post('/api/gallery', (req, res) => {
+  try {
+    const item = galleryManager.saveImage(req.body || {});
+    res.json({ item });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/gallery/file/:filename', (req, res) => {
+  try {
+    const filePath = galleryManager.getImageFilePath(req.params.filename);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Image file not found' });
+    }
+    res.sendFile(filePath);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/gallery/:id', (req, res) => {
+  try {
+    const deleted = galleryManager.deleteItem(req.params.id);
+    res.json({ deleted });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// Coding Studio Quick Code Runner & Dev Server (Cookbook) API
+// =========================================================================
+app.post('/api/coding/run-snippet', async (req, res) => {
+  try {
+    const { language = 'javascript', code = '', cwd = AETHER_HOME, timeoutMs = 15000 } = req.body || {};
+    const result = await runCodeSnippet({ language, code, cwd, timeoutMs });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/coding/servers', (_req, res) => {
+  res.json({ servers: devServerManager.listServers() });
+});
+
+app.post('/api/coding/servers/start', (req, res) => {
+  try {
+    const server = devServerManager.startServer({
+      name: req.body?.name,
+      command: req.body?.command,
+      cwd: req.body?.cwd || AETHER_HOME,
+    });
+    res.json({ ok: true, server });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/coding/servers/:id/stop', (req, res) => {
+  try {
+    const server = devServerManager.stopServer(req.params.id);
+    res.json({ ok: true, server });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/coding/servers/:id/output', (req, res) => {
+  try {
+    res.json(devServerManager.getServerOutput(req.params.id));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// Bounded Agent Memory & Skills API
+// =========================================================================
+app.get('/api/agent-memory', (_req, res) => {
+  res.json(agentMemory.getState());
+});
+
+app.post('/api/agent-memory/entry', (req, res) => {
+  const result = agentMemory.addEntry(req.body || {});
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.delete('/api/agent-memory/entry/:target/:id', (req, res) => {
+  const result = agentMemory.removeEntry({ target: req.params.target, id: req.params.id });
+  res.status(result.ok ? 200 : 404).json(result);
+});
+
+app.post('/api/agent-memory/pending', (req, res) => {
+  const result = agentMemory.stagePending(req.body || {});
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/agent-memory/pending/:id/approve', (req, res) => {
+  const result = agentMemory.approvePending(req.params.id);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/agent-memory/pending/:id/reject', (req, res) => {
+  const result = agentMemory.rejectPending(req.params.id);
+  res.status(result.ok ? 200 : 404).json(result);
+});
+
+app.post('/api/agent-memory/skills', (req, res) => {
+  const result = agentMemory.upsertSkill(req.body || {});
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.delete('/api/agent-memory/skills/:id', (req, res) => {
+  const result = agentMemory.deleteSkill(req.params.id);
+  res.status(result.ok ? 200 : 404).json(result);
+});
+
+app.post('/api/agent-memory/curator', (_req, res) => {
+  res.json(agentMemory.runCurator());
 });
 
 const PORT = Number(process.env.PORT || 3141);

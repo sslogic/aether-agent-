@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
+import dns from 'dns/promises';
+import { validatePublicHttpUrl } from './security.mjs';
 
 export const DEFAULT_SEARCH_RESOURCES = [
   { id: 'duckduckgo', name: 'DuckDuckGo', protocol: 'https', urlTemplate: 'https://html.duckduckgo.com/html/?q={q}', enabled: true, builtin: true },
@@ -38,6 +40,9 @@ export function saveSearchResources(dataDir, resources) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(file, JSON.stringify(resources, null, 2), 'utf-8');
 }
+
+export const loadResources = loadSearchResources;
+export const saveResources = saveSearchResources;
 
 export function queryGopher(host, port, selector, query, timeoutMs = 4500) {
   return new Promise((resolve) => {
@@ -128,6 +133,7 @@ export async function runOsintCrawl(dataDir, { query, maxHops = 4, maxPages = 15
   const findings = [];
   const discoveredImages = [];
   const newlyLearned = [];
+  const blockedUrls = [];
 
   // 1. Query Gopher sources in parallel
   const gopherSources = enabled.filter((r) => r.protocol === 'gopher');
@@ -149,12 +155,19 @@ export async function runOsintCrawl(dataDir, { query, maxHops = 4, maxPages = 15
     const item = queue.shift();
     if (!item || visited.has(item.url) || item.hop > maxHops) continue;
     visited.add(item.url);
+
+    const ssrfCheck = await validatePublicHttpUrl(item.url);
+    if (!ssrfCheck.ok) {
+      blockedUrls.push({ url: item.url, reason: ssrfCheck.reason });
+      continue;
+    }
+
     pagesFetched++;
 
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
-      const resp = await fetch(item.url, {
+      const resp = await fetch(ssrfCheck.url, {
         signal: controller.signal,
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AetherOSINT/1.0' },
       });
@@ -222,6 +235,304 @@ export async function runOsintCrawl(dataDir, { query, maxHops = 4, maxPages = 15
     findings: findings.slice(0, 50),
     discoveredImages: discoveredImages.slice(0, 40),
     newlyLearnedResources: newlyLearned,
+    blockedUrls,
     totalResources: resources.length,
+  };
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/&nbsp;/g, ' ');
+}
+
+function unwrapDdgRedirect(href) {
+  try {
+    const u = new URL(href.startsWith('//') ? `https:${href}` : href);
+    const uddg = u.searchParams.get('uddg');
+    if (uddg) return decodeURIComponent(uddg);
+    return u.toString();
+  } catch {
+    return href;
+  }
+}
+
+async function searchDuckDuckGo(query, maxResults) {
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AetherOSINT/1.0' },
+    });
+    if (!resp.ok) return [];
+    const html = await resp.text();
+    const results = [];
+    const linkRe = /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    const snippetRe = /<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>|<div[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+
+    const snippets = [];
+    let sm;
+    while ((sm = snippetRe.exec(html)) !== null) {
+      snippets.push(decodeHtmlEntities((sm[1] || sm[2] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()));
+    }
+
+    let lm;
+    let idx = 0;
+    while ((lm = linkRe.exec(html)) !== null && results.length < maxResults) {
+      const targetUrl = unwrapDdgRedirect(decodeHtmlEntities(lm[1]));
+      const title = decodeHtmlEntities(lm[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+      if (/^https?:\/\//i.test(targetUrl) && title) {
+        results.push({
+          title,
+          url: targetUrl,
+          snippet: snippets[idx] || '',
+          provider: 'duckduckgo',
+        });
+      }
+      idx++;
+    }
+    return results;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchSearxng(query, maxResults, searxngUrl) {
+  const base = String(searxngUrl || '').replace(/\/+$/, '');
+  const endpoint = `${base}/search?q=${encodeURIComponent(query)}&format=json`;
+  const check = await validatePublicHttpUrl(endpoint, { allowPrivate: true });
+  if (!check.ok) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(check.url, { signal: controller.signal });
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    return (Array.isArray(data?.results) ? data.results : [])
+      .slice(0, maxResults)
+      .map((r) => ({
+        title: String(r.title || r.url || ''),
+        url: String(r.url || ''),
+        snippet: String(r.content || ''),
+        provider: 'searxng',
+      }))
+      .filter((r) => /^https?:\/\//i.test(r.url));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchBrave(query, maxResults, braveApiKey) {
+  const endpoint = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${maxResults}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(endpoint, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'X-Subscription-Token': braveApiKey,
+      },
+    });
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    return (Array.isArray(data?.web?.results) ? data.web.results : [])
+      .slice(0, maxResults)
+      .map((r) => ({
+        title: String(r.title || r.url || ''),
+        url: String(r.url || ''),
+        snippet: String(r.description || ''),
+        provider: 'brave',
+      }))
+      .filter((r) => /^https?:\/\//i.test(r.url));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchTavily(query, maxResults, tavilyApiKey) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const resp = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: tavilyApiKey,
+        query,
+        max_results: maxResults,
+        search_depth: 'basic',
+      }),
+    });
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    return (Array.isArray(data?.results) ? data.results : [])
+      .slice(0, maxResults)
+      .map((r) => ({
+        title: String(r.title || r.url || ''),
+        url: String(r.url || ''),
+        snippet: String(r.content || ''),
+        provider: 'tavily',
+      }))
+      .filter((r) => /^https?:\/\//i.test(r.url));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function runMultiProviderSearch(
+  query,
+  { provider = 'duckduckgo', maxResults = 8, config = {}, searchLearner = null } = {}
+) {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) return [];
+  const limit = Math.max(1, Math.min(20, Number(maxResults) || 8));
+  const selected = String(provider || 'duckduckgo').toLowerCase();
+
+  if (searchLearner && typeof searchLearner.getCachedSearch === 'function') {
+    const cached = searchLearner.getCachedSearch(cleanQuery, selected);
+    if (Array.isArray(cached) && cached.length > 0) {
+      const rankedCached =
+        typeof searchLearner.rankResults === 'function'
+          ? searchLearner.rankResults(cleanQuery, cached)
+          : cached;
+      return rankedCached.slice(0, limit);
+    }
+  }
+
+  try {
+    let results;
+    if (selected === 'searxng' && config.searxngUrl) {
+      results = await searchSearxng(cleanQuery, limit, config.searxngUrl);
+    } else if (selected === 'brave' && config.braveApiKey) {
+      results = await searchBrave(cleanQuery, limit, config.braveApiKey);
+    } else if (selected === 'tavily' && config.tavilyApiKey) {
+      results = await searchTavily(cleanQuery, limit, config.tavilyApiKey);
+    } else {
+      results = await searchDuckDuckGo(cleanQuery, limit);
+    }
+
+    if (searchLearner && Array.isArray(results) && results.length > 0) {
+      if (typeof searchLearner.setCachedSearch === 'function') {
+        searchLearner.setCachedSearch(cleanQuery, selected, results);
+      }
+      if (typeof searchLearner.rankResults === 'function') {
+        return searchLearner.rankResults(cleanQuery, results).slice(0, limit);
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+const RECON_HEADERS = [
+  'server',
+  'x-powered-by',
+  'strict-transport-security',
+  'content-security-policy',
+  'x-frame-options',
+];
+
+export async function runDomainRecon(target) {
+  const raw = String(target || '').trim();
+  if (!raw) return { ok: false, reason: 'Target domain or URL is required' };
+
+  const normalizedInput = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  let hostname = '';
+  try {
+    hostname = new URL(normalizedInput).hostname.toLowerCase();
+  } catch {
+    return { ok: false, reason: 'Invalid domain or URL' };
+  }
+
+  const ssrfCheck = await validatePublicHttpUrl(`https://${hostname}`);
+  if (!ssrfCheck.ok) {
+    return { ok: false, hostname, reason: ssrfCheck.reason };
+  }
+
+  const safeResolve = async (fn) => {
+    try {
+      return await fn();
+    } catch {
+      return [];
+    }
+  };
+
+  const [a, aaaa, mx, txt] = await Promise.all([
+    safeResolve(() => dns.resolve4(hostname)),
+    safeResolve(() => dns.resolve6(hostname)),
+    safeResolve(() => dns.resolveMx(hostname)),
+    safeResolve(() => dns.resolveTxt(hostname).then((rows) => rows.map((r) => r.join('')))),
+  ]);
+
+  let statusCode = null;
+  const headers = {};
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    let resp = await fetch(ssrfCheck.url, {
+      method: 'HEAD',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'AetherOSINT/1.0' },
+    });
+    if (resp.status === 405 || resp.status === 501) {
+      resp = await fetch(ssrfCheck.url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'AetherOSINT/1.0' },
+      });
+    }
+    clearTimeout(timer);
+    statusCode = resp.status;
+    for (const h of RECON_HEADERS) {
+      const val = resp.headers.get(h);
+      if (val !== null) headers[h] = val;
+    }
+  } catch {
+    // non-fatal header probe error
+  }
+
+  let wayback = null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const wbResp = await fetch(
+      `https://archive.org/wayback/available?url=${encodeURIComponent(hostname)}`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (wbResp.ok) {
+      const wbJson = await wbResp.json();
+      const closest = wbJson?.archived_snapshots?.closest;
+      if (closest) {
+        wayback = {
+          available: Boolean(closest.available),
+          url: closest.url || null,
+          timestamp: closest.timestamp || null,
+          status: closest.status || null,
+        };
+      }
+    }
+  } catch {
+    // non-fatal wayback lookup error
+  }
+
+  return {
+    ok: true,
+    hostname,
+    targetUrl: ssrfCheck.url,
+    dns: { a, aaaa, mx, txt },
+    statusCode,
+    headers,
+    wayback,
   };
 }

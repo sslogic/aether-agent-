@@ -1,8 +1,33 @@
 import React, { useEffect, useState } from 'react';
-import { ScanFace, Sparkles, Upload, Save } from 'lucide-react';
-import { apiGet, apiPost } from '../lib/api';
+import { ExternalLink, FolderOpen, Globe, ScanFace, Sparkles, Trash2, Upload, Save } from 'lucide-react';
+import { apiGet, apiPost, openExternalUrl } from '../lib/api';
 import { OsintLiveSearchPanel } from './OsintLiveSearchPanel';
 import { SectionModelMap } from './ModelsAndHardware';
+
+interface OsintCase {
+  id: string;
+  name: string;
+  target: string;
+  notes: string;
+  report: string;
+  updatedAt: string;
+}
+
+interface ReconResult {
+  domain?: string;
+  target?: string;
+  dns?: {
+    A?: string[];
+    AAAA?: string[];
+    MX?: Array<string | { exchange?: string; priority?: number }>;
+    TXT?: Array<string | string[]>;
+  };
+  headers?: Record<string, string>;
+  securityHeaders?: Record<string, string | boolean | null>;
+  waybackUrl?: string;
+  wayback?: { url?: string; timestamp?: string; available?: boolean };
+  error?: string;
+}
 
 async function computeImageFingerprint(dataUrl: string): Promise<number[]> {
   return new Promise((resolve) => {
@@ -54,6 +79,16 @@ export function OsintAndFaceSection({
   const [aiReport, setAiReport] = useState('');
   const [loading, setLoading] = useState(false);
 
+  // Domain / Target Recon state
+  const [reconInput, setReconInput] = useState('');
+  const [reconLoading, setReconLoading] = useState(false);
+  const [reconResult, setReconResult] = useState<ReconResult | null>(null);
+  const [reconError, setReconError] = useState('');
+
+  // Saved OSINT Cases state
+  const [cases, setCases] = useState<OsintCase[]>([]);
+  const [caseName, setCaseName] = useState('');
+
   // Facial recognition state
   const [refImg, setRefImg] = useState<string>('');
   const [probeImg, setProbeImg] = useState<string>('');
@@ -64,6 +99,9 @@ export function OsintAndFaceSection({
 
   useEffect(() => {
     apiGet<any[]>('/store/face_profiles').then(setProfiles).catch(() => {});
+    apiGet<OsintCase[]>('/store/osint_cases')
+      .then((data) => setCases(Array.isArray(data) ? data : []))
+      .catch(() => {});
   }, []);
 
   async function saveOsintModels() {
@@ -136,6 +174,83 @@ export function OsintAndFaceSection({
     setProfileLabel('');
   }
 
+  async function runDomainRecon() {
+    if (!reconInput.trim() || reconLoading) return;
+    setReconLoading(true);
+    setReconError('');
+    setReconResult(null);
+    try {
+      const res = await apiPost<ReconResult>('/osint/recon', { target: reconInput.trim(), domain: reconInput.trim() });
+      setReconResult(res);
+    } catch (e: any) {
+      setReconError(e?.message || 'Recon failed.');
+    } finally {
+      setReconLoading(false);
+    }
+  }
+
+  function sendReconToCaseNotes() {
+    if (!reconResult) return;
+    const lines: string[] = [`--- Domain Recon: ${reconResult.domain || reconResult.target || reconInput} ---`];
+    if (reconResult.dns) {
+      if (reconResult.dns.A?.length) lines.push(`A: ${reconResult.dns.A.join(', ')}`);
+      if (reconResult.dns.AAAA?.length) lines.push(`AAAA: ${reconResult.dns.AAAA.join(', ')}`);
+      if (reconResult.dns.MX?.length) {
+        lines.push(
+          `MX: ${reconResult.dns.MX.map((m) => (typeof m === 'string' ? m : `${m.exchange ?? ''} (${m.priority ?? ''})`)).join(', ')}`
+        );
+      }
+      if (reconResult.dns.TXT?.length) {
+        lines.push(`TXT: ${reconResult.dns.TXT.map((t) => (Array.isArray(t) ? t.join('') : t)).join(' | ')}`);
+      }
+    }
+    const hdrs = reconResult.securityHeaders || reconResult.headers;
+    if (hdrs && Object.keys(hdrs).length > 0) {
+      lines.push('Security Headers:');
+      for (const [k, v] of Object.entries(hdrs)) {
+        lines.push(`  ${k}: ${v === null || v === undefined ? 'missing' : String(v)}`);
+      }
+    }
+    const wbUrl = reconResult.waybackUrl || reconResult.wayback?.url;
+    if (wbUrl) lines.push(`Wayback Snapshot: ${wbUrl}`);
+
+    const block = lines.join('\n');
+    setCaseNotes((prev) => (prev.trim() ? `${prev.trim()}\n\n${block}` : block));
+    if (!targetInput.trim()) {
+      setTargetInput(reconResult.domain || reconResult.target || reconInput.trim());
+    }
+  }
+
+  async function saveOsintCase() {
+    const label = caseName.trim() || targetInput.trim();
+    if (!label) return;
+    const entry: OsintCase = {
+      id: crypto.randomUUID(),
+      name: label,
+      target: targetInput,
+      notes: caseNotes,
+      report: aiReport,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [entry, ...cases];
+    setCases(next);
+    setCaseName('');
+    await apiPost('/store/osint_cases', next).catch(() => {});
+  }
+
+  function loadOsintCase(c: OsintCase) {
+    setTargetInput(c.target || '');
+    setCaseNotes(c.notes || '');
+    setAiReport(c.report || '');
+    setCaseName(c.name || '');
+  }
+
+  async function deleteOsintCase(id: string) {
+    const next = cases.filter((c) => c.id !== id);
+    setCases(next);
+    await apiPost('/store/osint_cases', next).catch(() => {});
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -161,31 +276,177 @@ export function OsintAndFaceSection({
       </div>
 
       {subTab === 'osint' && (
-        <div className="grid-2">
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="card-title">OSINT Investigation & Lead Synthesizer</div>
-            <input
-              className="input"
-              placeholder="Target domain, username, organization, or geolocation clue..."
-              value={targetInput}
-              onChange={(e) => setTargetInput(e.target.value)}
-            />
-            <textarea
-              className="textarea"
-              style={{ minHeight: 240 }}
-              placeholder="Paste public records, WHOIS, EXIF metadata, social handles, or timeline notes..."
-              value={caseNotes}
-              onChange={(e) => setCaseNotes(e.target.value)}
-            />
-            <button className="btn btn-primary" onClick={runOsintAnalysis} disabled={loading}>
-              <Sparkles size={14} /> {loading ? 'Analyzing...' : 'Analyze with Selected OSINT Model'}
-            </button>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="grid-2">
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="card-title">OSINT Investigation & Lead Synthesizer</div>
+              <input
+                className="input"
+                placeholder="Target domain, username, organization, or geolocation clue..."
+                value={targetInput}
+                onChange={(e) => setTargetInput(e.target.value)}
+              />
+              <textarea
+                className="textarea"
+                style={{ minHeight: 240 }}
+                placeholder="Paste public records, WHOIS, EXIF metadata, social handles, or timeline notes..."
+                value={caseNotes}
+                onChange={(e) => setCaseNotes(e.target.value)}
+              />
+              <button className="btn btn-primary" onClick={runOsintAnalysis} disabled={loading}>
+                <Sparkles size={14} /> {loading ? 'Analyzing...' : 'Analyze with Selected OSINT Model'}
+              </button>
+            </div>
+
+            <div className="card">
+              <div className="card-title">Structured OSINT Report</div>
+              <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6, color: 'var(--text-1)', minHeight: 300 }}>
+                {aiReport || 'Run an analysis to generate a structured local OSINT brief.'}
+              </div>
+            </div>
           </div>
 
-          <div className="card">
-            <div className="card-title">Structured OSINT Report</div>
-            <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6, color: 'var(--text-1)', minHeight: 300 }}>
-              {aiReport || 'Run an analysis to generate a structured local OSINT brief.'}
+          {/* Domain / Target Recon + Saved OSINT Cases */}
+          <div className="grid-2" style={{ alignItems: 'start' }}>
+            {/* Domain / Target Recon */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="card-title" style={{ margin: 0 }}>
+                <Globe size={16} /> Domain / Target Recon
+              </div>
+              <div className="row" style={{ flexWrap: 'nowrap' }}>
+                <input
+                  className="input"
+                  placeholder="Enter domain or URL (e.g. example.com)"
+                  value={reconInput}
+                  onChange={(e) => setReconInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') runDomainRecon();
+                  }}
+                />
+                <button className="btn btn-primary" onClick={runDomainRecon} disabled={!reconInput.trim() || reconLoading}>
+                  {reconLoading ? 'Running...' : 'Run Recon'}
+                </button>
+              </div>
+              {reconError && <div style={{ color: '#f87171', fontSize: 12 }}>{reconError}</div>}
+
+              {reconResult && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {/* DNS Records */}
+                  <div style={{ background: '#0f172a', border: '1px solid var(--border)', borderRadius: 8, padding: 10, fontSize: 12 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 6 }}>DNS Records</div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, color: 'var(--text-1)' }}>
+                      <div><strong>A:</strong> {reconResult.dns?.A?.length ? reconResult.dns.A.join(', ') : '—'}</div>
+                      <div><strong>AAAA:</strong> {reconResult.dns?.AAAA?.length ? reconResult.dns.AAAA.join(', ') : '—'}</div>
+                      <div>
+                        <strong>MX:</strong>{' '}
+                        {reconResult.dns?.MX?.length
+                          ? reconResult.dns.MX.map((m) => (typeof m === 'string' ? m : `${m.exchange ?? ''} (${m.priority ?? ''})`)).join(', ')
+                          : '—'}
+                      </div>
+                      <div>
+                        <strong>TXT:</strong>{' '}
+                        {reconResult.dns?.TXT?.length
+                          ? reconResult.dns.TXT.map((t) => (Array.isArray(t) ? t.join('') : t)).join(' | ')
+                          : '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* HTTP Security Headers */}
+                  <div style={{ background: '#0f172a', border: '1px solid var(--border)', borderRadius: 8, padding: 10, fontSize: 12 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 6 }}>HTTP Security Headers</div>
+                    {Object.keys(reconResult.securityHeaders || reconResult.headers || {}).length === 0 ? (
+                      <div className="muted">No security headers returned.</div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {Object.entries(reconResult.securityHeaders || reconResult.headers || {}).map(([k, v]) => (
+                          <div key={k} className="row" style={{ justifyContent: 'space-between' }}>
+                            <span style={{ color: 'var(--text-2)' }}>{k}</span>
+                            <span className={v ? 'badge badge-green' : 'badge badge-amber'}>
+                              {v ? String(v).slice(0, 60) : 'Missing'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Wayback Machine + Send to Case Notes */}
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                    {reconResult.waybackUrl || reconResult.wayback?.url ? (
+                      <button
+                        className="btn"
+                        onClick={() => openExternalUrl(String(reconResult.waybackUrl || reconResult.wayback?.url))}
+                      >
+                        <ExternalLink size={13} /> Wayback Machine Snapshot
+                      </button>
+                    ) : (
+                      <span className="muted" style={{ fontSize: 12 }}>No Wayback snapshot found</span>
+                    )}
+
+                    <button className="btn btn-primary" onClick={sendReconToCaseNotes}>
+                      Send to Case Notes
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Saved OSINT Cases */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="card-title" style={{ margin: 0 }}>
+                <FolderOpen size={16} /> Saved OSINT Cases ({cases.length})
+              </div>
+              <div className="row" style={{ flexWrap: 'nowrap' }}>
+                <input
+                  className="input"
+                  placeholder="Case name (defaults to target)..."
+                  value={caseName}
+                  onChange={(e) => setCaseName(e.target.value)}
+                />
+                <button
+                  className="btn btn-primary"
+                  onClick={saveOsintCase}
+                  disabled={!caseName.trim() && !targetInput.trim()}
+                >
+                  <Save size={13} /> Save Case
+                </button>
+              </div>
+
+              {cases.length === 0 ? (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  No saved OSINT cases yet. Save your current target, notes, and AI report above.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 280, overflowY: 'auto' }}>
+                  {cases.map((c) => (
+                    <div
+                      key={c.id}
+                      className="row"
+                      style={{
+                        justifyContent: 'space-between',
+                        background: '#0f172a',
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        padding: '8px 10px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13 }}>{c.name}</div>
+                        <div className="muted" style={{ fontSize: 11 }}>
+                          {c.target || 'No target'} • {c.updatedAt ? new Date(c.updatedAt).toLocaleString() : ''}
+                        </div>
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        <button className="btn" onClick={() => loadOsintCase(c)}>Load</button>
+                        <button className="btn btn-danger" onClick={() => deleteOsintCase(c.id)} title="Delete case">
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

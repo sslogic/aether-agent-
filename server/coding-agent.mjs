@@ -11,6 +11,13 @@ const DEFAULT_ROOT_DIR = path.join(__dirname, '..');
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', '.venv', '__pycache__']);
 const AGENT_IGNORED_DIRS = new Set([...IGNORED_DIRS].filter((d) => d !== '__pycache__'));
+const BINARY_EXTENSIONS = new Set([
+  '.gguf', '.safetensors', '.bin', '.pt', '.pth', '.onnx',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.svg',
+  '.mp3', '.wav', '.mp4', '.webm', '.ogg', '.flac',
+  '.zip', '.tar', '.gz', '.7z', '.rar', '.pdf',
+  '.exe', '.dll', '.so', '.dylib', '.node', '.woff', '.woff2', '.ttf', '.eot',
+]);
 
 export function listSkills(homeDir = process.env.USERPROFILE || os.homedir()) {
   const roots = [
@@ -61,6 +68,147 @@ export function readWorkspaceFile(filePath) {
 export function writeWorkspaceFile(filePath, content) {
   fs.writeFileSync(filePath, content ?? '', 'utf-8');
   return { ok: true };
+}
+
+export function searchWorkspaceFiles(dir, query, { maxResults = 60, includeContent = true } = {}) {
+  const rootDir = typeof dir === 'string' && dir && fs.existsSync(dir) ? dir : DEFAULT_ROOT_DIR;
+  const q = String(query || '').trim();
+  if (!q) return { dir: rootDir, query: '', matches: [], truncated: false };
+  const qLower = q.toLowerCase();
+  const matches = [];
+  let truncated = false;
+  const maxFileBytes = 512 * 1024;
+
+  function walk(currentDir) {
+    if (truncated) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (truncated) return;
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      const fullPath = path.join(currentDir, entry.name);
+      const relPath = path.relative(rootDir, fullPath);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+
+      if (relPath.toLowerCase().includes(qLower)) {
+        matches.push({ path: fullPath, relativePath: relPath, line: 0, text: entry.name, matchType: 'filename' });
+        if (matches.length >= maxResults) {
+          truncated = true;
+          return;
+        }
+      }
+
+      if (!includeContent) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (BINARY_EXTENSIONS.has(ext)) continue;
+
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.size > maxFileBytes) continue;
+        const text = fs.readFileSync(fullPath, 'utf-8');
+        if (text.includes('\u0000')) continue;
+        const lines = text.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].toLowerCase().includes(qLower)) {
+            matches.push({
+              path: fullPath,
+              relativePath: relPath,
+              line: i + 1,
+              text: lines[i].trim().slice(0, 180),
+              matchType: 'content',
+            });
+            if (matches.length >= maxResults) {
+              truncated = true;
+              return;
+            }
+          }
+        }
+      } catch {
+        // skip unreadable files
+      }
+    }
+  }
+
+  walk(rootDir);
+  return { dir: rootDir, query: q, matches, truncated };
+}
+
+export function previewFileDiff(filePath, { content, target, replacement } = {}) {
+  if (!filePath) return { ok: false, error: 'filePath is required' };
+  const exists = fs.existsSync(filePath);
+  const before = exists ? fs.readFileSync(filePath, 'utf-8') : '';
+  let after = before;
+
+  if (typeof content === 'string') {
+    after = content;
+  } else if (typeof target === 'string') {
+    if (!before.includes(target)) {
+      return { ok: false, error: `Target text not found in ${filePath}` };
+    }
+    after = before.replace(target, replacement ?? '');
+  }
+
+  const oldLines = before === '' ? [] : before.split(/\r?\n/);
+  const newLines = after === '' ? [] : after.split(/\r?\n/);
+  const maxLen = Math.max(oldLines.length, newLines.length);
+  const diffLines = [];
+  let added = 0;
+  let removed = 0;
+
+  let i = 0;
+  let j = 0;
+  while (i < oldLines.length || j < newLines.length) {
+    if (i < oldLines.length && j < newLines.length && oldLines[i] === newLines[j]) {
+      diffLines.push({ type: 'context', oldLine: i + 1, newLine: j + 1, text: oldLines[i] });
+      i++;
+      j++;
+    } else if (j < newLines.length && (i >= oldLines.length || oldLines[i] !== newLines[j])) {
+      // Look ahead slightly to see if oldLines[i] matches a nearby new line (insertion)
+      const nextNewMatch = i < oldLines.length ? newLines.slice(j + 1, j + 6).indexOf(oldLines[i]) : -1;
+      const nextOldMatch = j < newLines.length ? oldLines.slice(i + 1, i + 6).indexOf(newLines[j]) : -1;
+      if (nextNewMatch >= 0 && (nextOldMatch < 0 || nextNewMatch <= nextOldMatch)) {
+        diffLines.push({ type: 'add', oldLine: null, newLine: j + 1, text: newLines[j] });
+        added++;
+        j++;
+      } else if (i < oldLines.length) {
+        diffLines.push({ type: 'remove', oldLine: i + 1, newLine: null, text: oldLines[i] });
+        removed++;
+        i++;
+      } else {
+        diffLines.push({ type: 'add', oldLine: null, newLine: j + 1, text: newLines[j] });
+        added++;
+        j++;
+      }
+    } else if (i < oldLines.length) {
+      diffLines.push({ type: 'remove', oldLine: i + 1, newLine: null, text: oldLines[i] });
+      removed++;
+      i++;
+    }
+    if (diffLines.length > maxLen * 2 + 200) break;
+  }
+
+  const diffText = diffLines
+    .map((l) => (l.type === 'add' ? `+ ${l.text}` : l.type === 'remove' ? `- ${l.text}` : `  ${l.text}`))
+    .join('\n');
+
+  return {
+    ok: true,
+    path: filePath,
+    exists,
+    hasChanges: added > 0 || removed > 0,
+    added,
+    removed,
+    lines: diffLines,
+    diffText,
+  };
 }
 
 export function createProject({ name, path: projPath }) {

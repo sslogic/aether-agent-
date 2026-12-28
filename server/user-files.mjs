@@ -14,6 +14,8 @@ const SUBDIRS = [
   'video',
   'journals',
   'docs',
+  'research',
+  'osint',
 ];
 
 export function ensureUserAetherFolders() {
@@ -97,6 +99,20 @@ export function syncCollectionToUserDocs(collection, payload) {
       for (const idea of payload) {
         const file = path.join(USER_AETHER_DOCS, 'brainstorming', `${safeName(idea.title, idea.id)}.txt`);
         fs.writeFileSync(file, `[${idea.category || 'Idea'}] ${idea.title}\n\n${idea.notes || ''}`, 'utf-8');
+      }
+    }
+
+    if (collection === 'research_reports' && Array.isArray(payload)) {
+      for (const report of payload) {
+        const file = path.join(USER_AETHER_DOCS, 'research', `${safeName(report.query, report.id)}.md`);
+        fs.writeFileSync(file, report.report || '', 'utf-8');
+      }
+    }
+
+    if (collection === 'osint_cases' && Array.isArray(payload)) {
+      for (const item of payload) {
+        const file = path.join(USER_AETHER_DOCS, 'osint', `${safeName(item.title || item.query, item.id)}.json`);
+        fs.writeFileSync(file, JSON.stringify(item, null, 2), 'utf-8');
       }
     }
   } catch {

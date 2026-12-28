@@ -1,6 +1,66 @@
 import React, { useEffect, useState } from 'react';
-import { BookMarked, Plug, KeyRound, Plus, Trash2, CheckCircle2, Search, Upload } from 'lucide-react';
-import { apiGet, apiPost } from '../lib/api';
+import {
+  BookMarked,
+  Plug,
+  KeyRound,
+  Plus,
+  Trash2,
+  CheckCircle2,
+  Search,
+  Upload,
+  Brain,
+  Sparkles,
+  Check,
+  X,
+  Edit3,
+  RefreshCw,
+} from 'lucide-react';
+import { apiDelete, apiGet, apiPost } from '../lib/api';
+
+interface MemoryEntry {
+  id: string;
+  text: string;
+  createdAt?: string | number;
+}
+
+interface PendingMemoryEntry {
+  id: string;
+  target: 'user' | 'memory';
+  text: string;
+  source?: string;
+  createdAt?: string | number;
+}
+
+interface AgentSkill {
+  id: string;
+  name: string;
+  description: string;
+  body: string;
+  tags?: string[];
+  status: 'active' | 'stale' | 'archived';
+  useCount?: number;
+  lastUsedAt?: string | number;
+  createdAt?: string | number;
+  updatedAt?: string | number;
+}
+
+interface AgentMemoryState {
+  user: MemoryEntry[];
+  memory: MemoryEntry[];
+  pending: PendingMemoryEntry[];
+  skills: AgentSkill[];
+  limits: { user: number; memory: number };
+  usage: { userChars: number; memoryChars: number };
+}
+
+const DEFAULT_AGENT_MEMORY: AgentMemoryState = {
+  user: [],
+  memory: [],
+  pending: [],
+  skills: [],
+  limits: { user: 2000, memory: 4000 },
+  usage: { userChars: 0, memoryChars: 0 },
+};
 
 interface McpServerConfig {
   id: string;
@@ -32,12 +92,157 @@ export function ObsidianAndMcpSection() {
   const [newUrl, setNewUrl] = useState('');
   const [newAutoApprove, setNewAutoApprove] = useState(false);
 
+  // Hermes-style Bounded Memory & Skills state
+  const [agentMem, setAgentMem] = useState<AgentMemoryState>(DEFAULT_AGENT_MEMORY);
+  const [newUserEntry, setNewUserEntry] = useState('');
+  const [newMemoryEntry, setNewMemoryEntry] = useState('');
+  const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
+  const [skillName, setSkillName] = useState('');
+  const [skillDesc, setSkillDesc] = useState('');
+  const [skillTags, setSkillTags] = useState('');
+  const [skillBody, setSkillBody] = useState('');
+  const [curatorRunning, setCuratorRunning] = useState(false);
+
+  async function refreshAgentMemory() {
+    try {
+      const data = await apiGet<AgentMemoryState>('/agent-memory');
+      if (data) {
+        setAgentMem({
+          user: data.user || [],
+          memory: data.memory || [],
+          pending: data.pending || [],
+          skills: data.skills || [],
+          limits: data.limits || { user: 2000, memory: 4000 },
+          usage: data.usage || { userChars: 0, memoryChars: 0 },
+        });
+      }
+    } catch {
+      // Backend may not be ready yet; keep default empty state
+    }
+  }
+
   useEffect(() => {
     apiGet<any>('/setup/config').then((c) => setSetupCfg(c || {})).catch(() => {});
     apiGet<{ servers: McpServerConfig[] }>('/mcp/servers')
       .then((res) => setServers(res.servers || []))
       .catch(() => {});
+    refreshAgentMemory();
   }, []);
+
+  async function addMemoryEntry(target: 'user' | 'memory') {
+    const text = (target === 'user' ? newUserEntry : newMemoryEntry).trim();
+    if (!text) return;
+    try {
+      const res = await apiPost<any>('/agent-memory/entry', { target, text });
+      if (res && res.ok === false) {
+        setStatusMsg(`Memory blocked: ${res.error || 'Rejected by security/budget check.'}`);
+        return;
+      }
+      if (target === 'user') setNewUserEntry('');
+      else setNewMemoryEntry('');
+      setStatusMsg(`Added entry to ${target === 'user' ? 'USER.md' : 'MEMORY.md'}.`);
+      await refreshAgentMemory();
+    } catch (err: any) {
+      setStatusMsg(`Failed to add memory entry: ${err.message}`);
+    }
+  }
+
+  async function deleteMemoryEntry(target: 'user' | 'memory', id: string) {
+    try {
+      await apiDelete(`/agent-memory/entry/${target}/${encodeURIComponent(id)}`);
+      setStatusMsg(`Removed entry from ${target === 'user' ? 'USER.md' : 'MEMORY.md'}.`);
+      await refreshAgentMemory();
+    } catch (err: any) {
+      setStatusMsg(`Failed to delete entry: ${err.message}`);
+    }
+  }
+
+  async function handlePendingAction(id: string, action: 'approve' | 'reject') {
+    try {
+      const res = await apiPost<any>(`/agent-memory/pending/${encodeURIComponent(id)}/${action}`);
+      if (res && res.ok === false) {
+        setStatusMsg(`Pending ${action} failed: ${res.error || 'Blocked.'}`);
+        return;
+      }
+      setStatusMsg(action === 'approve' ? 'Approved learning suggestion.' : 'Rejected learning suggestion.');
+      await refreshAgentMemory();
+    } catch (err: any) {
+      setStatusMsg(`Pending ${action} failed: ${err.message}`);
+    }
+  }
+
+  function startEditSkill(skill: AgentSkill) {
+    setEditingSkillId(skill.id);
+    setSkillName(skill.name || '');
+    setSkillDesc(skill.description || '');
+    setSkillTags((skill.tags || []).join(', '));
+    setSkillBody(skill.body || '');
+  }
+
+  function resetSkillForm() {
+    setEditingSkillId(null);
+    setSkillName('');
+    setSkillDesc('');
+    setSkillTags('');
+    setSkillBody('');
+  }
+
+  async function saveSkill() {
+    const name = skillName.trim();
+    const body = skillBody.trim();
+    if (!name || !body) {
+      setStatusMsg('Skill name and instructions body are required.');
+      return;
+    }
+    const tags = skillTags
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    try {
+      const payload: Record<string, any> = {
+        name,
+        description: skillDesc.trim(),
+        body,
+        tags,
+      };
+      if (editingSkillId) payload.id = editingSkillId;
+      const res = await apiPost<any>('/agent-memory/skills', payload);
+      if (res && res.ok === false) {
+        setStatusMsg(`Skill blocked: ${res.error || 'Rejected by security check.'}`);
+        return;
+      }
+      setStatusMsg(editingSkillId ? `Updated skill "${name}".` : `Created skill "${name}".`);
+      resetSkillForm();
+      await refreshAgentMemory();
+    } catch (err: any) {
+      setStatusMsg(`Failed to save skill: ${err.message}`);
+    }
+  }
+
+  async function deleteSkill(id: string) {
+    try {
+      await apiDelete(`/agent-memory/skills/${encodeURIComponent(id)}`);
+      if (editingSkillId === id) resetSkillForm();
+      setStatusMsg('Deleted skill.');
+      await refreshAgentMemory();
+    } catch (err: any) {
+      setStatusMsg(`Failed to delete skill: ${err.message}`);
+    }
+  }
+
+  async function runCurator() {
+    setCuratorRunning(true);
+    try {
+      const res = await apiPost<any>('/agent-memory/curator');
+      const changed = res?.transitioned ?? res?.updated ?? 0;
+      setStatusMsg(`Curator finished (${changed} skill status transition${changed === 1 ? '' : 's'}).`);
+      await refreshAgentMemory();
+    } catch (err: any) {
+      setStatusMsg(`Curator failed: ${err.message}`);
+    } finally {
+      setCuratorRunning(false);
+    }
+  }
 
   async function saveSetup(patch: Record<string, any>) {
     const merged = { ...setupCfg, ...patch };
@@ -117,6 +322,29 @@ export function ObsidianAndMcpSection() {
   const openai = setupCfg.openai || {};
   const anthropic = setupCfg.anthropic || {};
 
+  const userLimit = agentMem.limits?.user || 2000;
+  const memoryLimit = agentMem.limits?.memory || 4000;
+  const userChars = agentMem.usage?.userChars || 0;
+  const memoryChars = agentMem.usage?.memoryChars || 0;
+  const userPct = Math.min(100, Math.round((userChars / Math.max(1, userLimit)) * 100));
+  const memoryPct = Math.min(100, Math.round((memoryChars / Math.max(1, memoryLimit)) * 100));
+
+  function barColor(pct: number) {
+    if (pct >= 90) return '#ef4444';
+    if (pct >= 75) return '#f59e0b';
+    return '#3b82f6';
+  }
+
+  function skillStatusStyle(status: AgentSkill['status']): React.CSSProperties {
+    if (status === 'active') {
+      return { background: 'rgba(34,197,94,0.16)', color: '#4ade80', border: '1px solid rgba(34,197,94,0.35)' };
+    }
+    if (status === 'stale') {
+      return { background: 'rgba(245,158,11,0.16)', color: '#fbbf24', border: '1px solid rgba(245,158,11,0.35)' };
+    }
+    return { background: 'rgba(148,163,184,0.14)', color: '#94a3b8', border: '1px solid rgba(148,163,184,0.3)' };
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {statusMsg && (
@@ -172,7 +400,253 @@ export function ObsidianAndMcpSection() {
         </div>
       </div>
 
-      {/* 2. Obsidian Vault Logging & Enhanced Memory */}
+      {/* 2. Agent Memory & Skills (Hermes-Style) */}
+      <div className="card">
+        <div className="card-title"><Brain size={16} /> Agent Memory &amp; Skills (Hermes-Style)</div>
+        <p className="muted" style={{ marginBottom: 12 }}>
+          Zero-config bounded memory (<code>USER.md</code> &amp; <code>MEMORY.md</code>) and reusable procedural skills injected automatically into chat—works out-of-the-box without an Obsidian vault.
+        </p>
+
+        {/* Bounded USER.md & MEMORY.md Cards */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 16 }}>
+          {/* USER.md */}
+          <div style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <strong>USER.md</strong>
+              <span className="muted" style={{ fontSize: 12 }}>
+                {userChars} / {userLimit} chars ({userPct}%)
+              </span>
+            </div>
+            <div style={{ height: 6, borderRadius: 4, background: 'var(--border)', overflow: 'hidden' }}>
+              <div style={{ width: `${userPct}%`, height: '100%', background: barColor(userPct), transition: 'width 0.2s ease' }} />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 190, overflowY: 'auto' }}>
+              {agentMem.user.length === 0 ? (
+                <span className="muted" style={{ fontSize: 12 }}>No user profile facts saved yet.</span>
+              ) : (
+                agentMem.user.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="row"
+                    style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 6 }}
+                  >
+                    <span style={{ fontSize: 13, lineHeight: 1.4, wordBreak: 'break-word' }}>{entry.text}</span>
+                    <button
+                      className="btn btn-danger"
+                      style={{ padding: '4px 6px', flexShrink: 0 }}
+                      title="Delete entry"
+                      onClick={() => deleteMemoryEntry('user', entry.id)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="row" style={{ gap: 6, marginTop: 'auto' }}>
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="Add user preference or profile fact..."
+                value={newUserEntry}
+                onChange={(e) => setNewUserEntry(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && addMemoryEntry('user')}
+              />
+              <button className="btn btn-primary" onClick={() => addMemoryEntry('user')}>
+                <Plus size={14} /> Add
+              </button>
+            </div>
+          </div>
+
+          {/* MEMORY.md */}
+          <div style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <strong>MEMORY.md</strong>
+              <span className="muted" style={{ fontSize: 12 }}>
+                {memoryChars} / {memoryLimit} chars ({memoryPct}%)
+              </span>
+            </div>
+            <div style={{ height: 6, borderRadius: 4, background: 'var(--border)', overflow: 'hidden' }}>
+              <div style={{ width: `${memoryPct}%`, height: '100%', background: barColor(memoryPct), transition: 'width 0.2s ease' }} />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 190, overflowY: 'auto' }}>
+              {agentMem.memory.length === 0 ? (
+                <span className="muted" style={{ fontSize: 12 }}>No agent memory notes saved yet.</span>
+              ) : (
+                agentMem.memory.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="row"
+                    style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 6 }}
+                  >
+                    <span style={{ fontSize: 13, lineHeight: 1.4, wordBreak: 'break-word' }}>{entry.text}</span>
+                    <button
+                      className="btn btn-danger"
+                      style={{ padding: '4px 6px', flexShrink: 0 }}
+                      title="Delete entry"
+                      onClick={() => deleteMemoryEntry('memory', entry.id)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="row" style={{ gap: 6, marginTop: 'auto' }}>
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="Add durable project or environment fact..."
+                value={newMemoryEntry}
+                onChange={(e) => setNewMemoryEntry(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && addMemoryEntry('memory')}
+              />
+              <button className="btn btn-primary" onClick={() => addMemoryEntry('memory')}>
+                <Plus size={14} /> Add
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Pending Learning Suggestions */}
+        {agentMem.pending.length > 0 && (
+          <div style={{ padding: 12, border: '1px solid rgba(59,130,246,0.4)', borderRadius: 8, marginBottom: 16, background: 'rgba(59,130,246,0.06)' }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Sparkles size={14} /> Pending Learning Suggestions ({agentMem.pending.length})
+              </strong>
+              <span className="muted" style={{ fontSize: 12 }}>Review before committing to system memory</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {agentMem.pending.map((item) => (
+                <div
+                  key={item.id}
+                  className="row"
+                  style={{ justifyContent: 'space-between', gap: 10, padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 6 }}
+                >
+                  <div style={{ flex: 1 }}>
+                    <div className="row" style={{ gap: 6, marginBottom: 4 }}>
+                      <span className="badge badge-blue">{item.target === 'user' ? 'USER.md' : 'MEMORY.md'}</span>
+                      {item.source && <span className="muted" style={{ fontSize: 11 }}>from {item.source}</span>}
+                    </div>
+                    <div style={{ fontSize: 13 }}>{item.text}</div>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                    <button className="btn btn-primary" onClick={() => handlePendingAction(item.id, 'approve')}>
+                      <Check size={14} /> Approve
+                    </button>
+                    <button className="btn btn-danger" onClick={() => handlePendingAction(item.id, 'reject')}>
+                      <X size={14} /> Reject
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Reusable Skills Library */}
+        <div style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
+          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+            <strong>Reusable Skills Library ({agentMem.skills.length})</strong>
+            <button className="btn" onClick={runCurator} disabled={curatorRunning}>
+              <RefreshCw size={14} /> {curatorRunning ? 'Running Curator...' : 'Run Curator'}
+            </button>
+          </div>
+
+          {agentMem.skills.length === 0 ? (
+            <p className="muted" style={{ fontSize: 12, marginBottom: 12 }}>
+              No skills yet. Create a reusable workflow below so Aether can automatically load it when relevant.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+              {agentMem.skills.map((skill) => (
+                <div
+                  key={skill.id}
+                  className="row"
+                  style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, padding: 10, border: '1px solid var(--border)', borderRadius: 8 }}
+                >
+                  <div style={{ flex: 1 }}>
+                    <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                      <strong>{skill.name}</strong>
+                      <span
+                        className="badge"
+                        style={{ ...skillStatusStyle(skill.status), fontSize: 11, padding: '2px 7px', borderRadius: 999 }}
+                      >
+                        {skill.status}
+                      </span>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        uses: {skill.useCount ?? 0}
+                      </span>
+                      {(skill.tags || []).map((tag) => (
+                        <span key={tag} className="badge badge-blue" style={{ fontSize: 11 }}>
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                    {skill.description && <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>{skill.description}</div>}
+                    <div className="muted" style={{ fontSize: 12, whiteSpace: 'pre-wrap', maxHeight: 72, overflow: 'hidden' }}>
+                      {skill.body}
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                    <button className="btn" title="Edit skill" onClick={() => startEditSkill(skill)}>
+                      <Edit3 size={14} /> Edit
+                    </button>
+                    <button className="btn btn-danger" title="Delete skill" onClick={() => deleteSkill(skill.id)}>
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Create / Edit Skill Form */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+            <strong style={{ fontSize: 13 }}>{editingSkillId ? 'Edit Skill' : 'Create New Skill'}</strong>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+              <input
+                className="input"
+                placeholder="Skill name (e.g. git-release)"
+                value={skillName}
+                onChange={(e) => setSkillName(e.target.value)}
+              />
+              <input
+                className="input"
+                placeholder="Short description"
+                value={skillDesc}
+                onChange={(e) => setSkillDesc(e.target.value)}
+              />
+              <input
+                className="input"
+                placeholder="Tags (comma-separated)"
+                value={skillTags}
+                onChange={(e) => setSkillTags(e.target.value)}
+              />
+            </div>
+            <textarea
+              className="input"
+              rows={3}
+              placeholder="Skill instructions / procedure body..."
+              value={skillBody}
+              onChange={(e) => setSkillBody(e.target.value)}
+            />
+            <div className="row" style={{ gap: 8 }}>
+              <button className="btn btn-primary" onClick={saveSkill}>
+                <Plus size={14} /> {editingSkillId ? 'Update Skill' : 'Save Skill'}
+              </button>
+              {editingSkillId && (
+                <button className="btn" onClick={resetSkillForm}>
+                  Cancel
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Obsidian Vault Logging & Enhanced Memory */}
       <div className="card">
         <div className="card-title"><BookMarked size={16} /> Obsidian Vault (Logging &amp; Enhanced Memory)</div>
         <p className="muted" style={{ marginBottom: 10 }}>

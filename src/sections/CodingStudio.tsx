@@ -17,8 +17,17 @@ import {
   ChevronRight,
   PanelRight,
   Rocket,
+  Upload,
+  Image as ImageIcon,
+  X,
+  Server,
+  Search,
+  GitCompare,
+  RotateCcw,
 } from 'lucide-react';
 import { apiGet, apiPost } from '../lib/api';
+import { ImportedAttachment, formatAttachmentsForPrompt, readFileAsAttachment, resolveGalleryUrl } from '../lib/importBridge';
+import { GalleryPickerModal } from './GalleryPickerModal';
 
 interface SkillItem {
   id: string;
@@ -108,12 +117,88 @@ function ToolCard({ item }: { item: ToolStep }) {
   );
 }
 
+export interface PendingGalleryImage {
+  id?: string;
+  name?: string;
+  url?: string;
+  dataUrl?: string;
+  prompt?: string;
+}
+
+interface SearchMatch {
+  path: string;
+  relativePath: string;
+  line: number;
+  text: string;
+  matchType: 'filename' | 'content';
+}
+
+interface DiffLine {
+  type: 'context' | 'add' | 'remove';
+  oldLine: number | null;
+  newLine: number | null;
+  text: string;
+}
+
+interface DiffPreviewData {
+  hasChanges: boolean;
+  added: number;
+  removed: number;
+  lines: DiffLine[];
+}
+
+function computeClientDiff(before: string, after: string): DiffPreviewData {
+  const oldLines = before === '' ? [] : before.split(/\r?\n/);
+  const newLines = after === '' ? [] : after.split(/\r?\n/);
+  const lines: DiffLine[] = [];
+  let added = 0;
+  let removed = 0;
+  let i = 0;
+  let j = 0;
+  while (i < oldLines.length || j < newLines.length) {
+    if (i < oldLines.length && j < newLines.length && oldLines[i] === newLines[j]) {
+      lines.push({ type: 'context', oldLine: i + 1, newLine: j + 1, text: oldLines[i] });
+      i++;
+      j++;
+    } else if (j < newLines.length) {
+      const nextNewMatch = i < oldLines.length ? newLines.slice(j + 1, j + 6).indexOf(oldLines[i]) : -1;
+      const nextOldMatch = oldLines.slice(i + 1, i + 6).indexOf(newLines[j]);
+      if (nextNewMatch >= 0 && (nextOldMatch < 0 || nextNewMatch <= nextOldMatch)) {
+        lines.push({ type: 'add', oldLine: null, newLine: j + 1, text: newLines[j] });
+        added++;
+        j++;
+      } else if (i < oldLines.length) {
+        lines.push({ type: 'remove', oldLine: i + 1, newLine: null, text: oldLines[i] });
+        removed++;
+        i++;
+      } else {
+        lines.push({ type: 'add', oldLine: null, newLine: j + 1, text: newLines[j] });
+        added++;
+        j++;
+      }
+    } else if (i < oldLines.length) {
+      lines.push({ type: 'remove', oldLine: i + 1, newLine: null, text: oldLines[i] });
+      removed++;
+      i++;
+    }
+  }
+  return { hasChanges: added > 0 || removed > 0, added, removed, lines };
+}
+
 export function CodingStudioSection({
   lockedProjectPath,
   integratorMode = false,
+  pendingImport,
+  onConsumeImport,
+  pendingGalleryImage,
+  onConsumeGalleryImage,
 }: {
   lockedProjectPath?: string;
   integratorMode?: boolean;
+  pendingImport?: ImportedAttachment | null;
+  onConsumeImport?: () => void;
+  pendingGalleryImage?: PendingGalleryImage | null;
+  onConsumeGalleryImage?: () => void;
 }) {
   const defaultRoot = lockedProjectPath || '.';
   const [dir, setDir] = useState(defaultRoot);
@@ -141,15 +226,93 @@ export function CodingStudioSection({
   const startTimeRef = useRef<number>(0);
   const timelineEndRef = useRef<HTMLDivElement>(null);
 
-  // Right drawer (Files + Editor + Terminal)
+  // Right drawer (Files + Editor + Terminal + Runner/Cookbook)
   const [showDrawer, setShowDrawer] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<'files' | 'terminal'>('files');
+  const [drawerTab, setDrawerTab] = useState<'files' | 'terminal' | 'runner'>('files');
   const [activeFile, setActiveFile] = useState('');
   const [code, setCode] = useState('');
+  const [originalCode, setOriginalCode] = useState('');
+  const [showDiffPreview, setShowDiffPreview] = useState(false);
+  const [diffData, setDiffData] = useState<DiffPreviewData | null>(null);
   const [saveMsg, setSaveMsg] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<SearchMatch[]>([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchTruncated, setSearchTruncated] = useState(false);
   const [cmd, setCmd] = useState('npx tsc --noEmit; npm run build');
   const [termOut, setTermOut] = useState('');
   const [termBusy, setTermBusy] = useState(false);
+
+  // Session imports (device files + gallery images)
+  const [sessionAttachments, setSessionAttachments] = useState<ImportedAttachment[]>([]);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const sessionFileRef = useRef<HTMLInputElement>(null);
+
+  // Odysseus Quick Code Runner & Dev Server (Cookbook)
+  const [runnerLang, setRunnerLang] = useState<'javascript' | 'python' | 'powershell'>('javascript');
+  const [runnerCode, setRunnerCode] = useState('console.log("Hello from Aether Code Runner!");');
+  const [runnerOut, setRunnerOut] = useState('');
+  const [runnerBusy, setRunnerBusy] = useState(false);
+  const [devServers, setDevServers] = useState<{ id: string; name: string; command: string; status: string; logCount: number }[]>([]);
+  const [newServerCmd, setNewServerCmd] = useState('npm run check');
+  const [selectedServerLogs, setSelectedServerLogs] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (pendingImport) {
+      setSessionAttachments((prev) => [...prev, pendingImport]);
+      onConsumeImport?.();
+    }
+  }, [pendingImport]);
+
+  useEffect(() => {
+    if (pendingGalleryImage) {
+      const imageUrl = pendingGalleryImage.dataUrl || pendingGalleryImage.url || '';
+      const att: ImportedAttachment = {
+        id: pendingGalleryImage.id || crypto.randomUUID(),
+        kind: 'image',
+        name: pendingGalleryImage.name || pendingGalleryImage.prompt?.slice(0, 32) || 'Gallery Image',
+        imageUrl,
+        source: 'gallery',
+      };
+      setSessionAttachments((prev) => [...prev, att]);
+      onConsumeGalleryImage?.();
+    }
+  }, [pendingGalleryImage]);
+
+  async function refreshDevServers() {
+    const res = await apiGet<{ servers: any[] }>('/coding/servers').catch(() => ({ servers: [] }));
+    setDevServers(res.servers || []);
+  }
+
+  async function runQuickSnippet() {
+    setRunnerBusy(true);
+    try {
+      const res = await apiPost<any>('/coding/run-snippet', { language: runnerLang, code: runnerCode, cwd: dir });
+      setRunnerOut(
+        `[exit ${res.exitCode} · ${res.durationMs}ms]\n${res.stdout || ''}${res.stderr ? `\n--- stderr ---\n${res.stderr}` : ''}`.trim()
+      );
+    } catch (e: any) {
+      setRunnerOut(`Error: ${e.message}`);
+    } finally {
+      setRunnerBusy(false);
+    }
+  }
+
+  async function startDevServer() {
+    if (!newServerCmd.trim()) return;
+    await apiPost('/coding/servers/start', { name: newServerCmd.trim().slice(0, 40), command: newServerCmd.trim(), cwd: dir });
+    await refreshDevServers();
+  }
+
+  async function stopDevServer(id: string) {
+    await apiPost(`/coding/servers/${id}/stop`, {});
+    await refreshDevServers();
+  }
+
+  async function viewServerOutput(id: string) {
+    const res = await apiGet<{ logs: string[] }>(`/coding/servers/${id}/output`);
+    setSelectedServerLogs(res.logs || []);
+  }
 
   async function loadTree(targetDir: string) {
     try {
@@ -244,6 +407,9 @@ export function CodingStudioSection({
       const res = await apiGet<{ path: string; content: string }>(`/code/file?path=${encodeURIComponent(filePath)}`);
       setActiveFile(res.path);
       setCode(res.content);
+      setOriginalCode(res.content);
+      setShowDiffPreview(false);
+      setDiffData(null);
       setSaveMsg('');
       setShowDrawer(true);
       setDrawerTab('files');
@@ -255,7 +421,51 @@ export function CodingStudioSection({
   async function saveFile() {
     if (!activeFile) return;
     await apiPost('/code/file', { path: activeFile, content: code });
+    setOriginalCode(code);
+    setShowDiffPreview(false);
+    setDiffData(null);
     setSaveMsg(`Saved ${activeFile.split(/[\\/]/).pop()}`);
+  }
+
+  async function toggleDiffPreview() {
+    if (!activeFile) return;
+    if (showDiffPreview) {
+      setShowDiffPreview(false);
+      return;
+    }
+    try {
+      const res = await apiPost<DiffPreviewData & { ok?: boolean }>('/code/diff', { path: activeFile, content: code });
+      if (res && Array.isArray(res.lines)) {
+        setDiffData(res);
+      } else {
+        setDiffData(computeClientDiff(originalCode, code));
+      }
+    } catch {
+      setDiffData(computeClientDiff(originalCode, code));
+    }
+    setShowDiffPreview(true);
+  }
+
+  async function runWorkspaceSearch() {
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResults([]);
+      setSearchTruncated(false);
+      return;
+    }
+    setSearchBusy(true);
+    try {
+      const res = await apiGet<{ matches: SearchMatch[]; truncated?: boolean }>(
+        `/code/search?dir=${encodeURIComponent(dir)}&q=${encodeURIComponent(q)}`
+      );
+      setSearchResults(res.matches || []);
+      setSearchTruncated(Boolean(res.truncated));
+    } catch {
+      setSearchResults([]);
+      setSearchTruncated(false);
+    } finally {
+      setSearchBusy(false);
+    }
   }
 
   async function runTerminal(customCmd?: string) {
@@ -282,9 +492,12 @@ export function CodingStudioSection({
   }
 
   async function sendTask(overridePrompt?: string) {
-    const taskText = (overridePrompt ?? prompt).trim();
+    const baseText = (overridePrompt ?? prompt).trim();
+    const attachBlock = formatAttachmentsForPrompt(sessionAttachments);
+    const taskText = [baseText, attachBlock].filter(Boolean).join('\n\n').trim();
     if (!taskText || running || !activeThread) return;
     setPrompt('');
+    setSessionAttachments([]);
     setRunning(true);
     setLiveThoughts([]);
     setLiveTools([]);
@@ -689,6 +902,43 @@ export function CodingStudioSection({
               Tools: read_file • write_file • edit_file • search_code • run_command
             </span>
           </div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+            <input
+              ref={sessionFileRef}
+              type="file"
+              multiple
+              style={{ display: 'none' }}
+              onChange={async (e) => {
+                const files = Array.from(e.target.files || []);
+                for (const f of files) {
+                  const att = await readFileAsAttachment(f);
+                  setSessionAttachments((prev) => [...prev, att]);
+                }
+                e.currentTarget.value = '';
+              }}
+            />
+            <button className="btn" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => sessionFileRef.current?.click()}>
+              <Upload size={12} /> Import File
+            </button>
+            <button className="btn" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => setGalleryOpen(true)}>
+              <ImageIcon size={12} /> Import from Gallery
+            </button>
+            {sessionAttachments.map((att) => (
+              <span key={att.id} className="badge badge-blue" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11 }}>
+                {att.kind === 'image' && att.imageUrl ? (
+                  <img
+                    src={resolveGalleryUrl(att.imageUrl)}
+                    alt={att.name}
+                    style={{ width: 16, height: 16, objectFit: 'cover', borderRadius: 3 }}
+                  />
+                ) : (
+                  <span>{att.kind === 'image' ? '🖼' : '📄'}</span>
+                )}
+                {att.name}
+                <X size={11} style={{ cursor: 'pointer' }} onClick={() => setSessionAttachments((p) => p.filter((x) => x.id !== att.id))} />
+              </span>
+            ))}
+          </div>
           <div className="row" style={{ alignItems: 'flex-end' }}>
             <textarea
               className="textarea"
@@ -712,7 +962,7 @@ export function CodingStudioSection({
                 <Square size={14} /> Stop
               </button>
             ) : (
-              <button className="btn btn-primary" style={{ height: 42 }} onClick={() => sendTask()} disabled={!prompt.trim()}>
+              <button className="btn btn-primary" style={{ height: 42 }} onClick={() => sendTask()} disabled={!prompt.trim() && sessionAttachments.length === 0}>
                 <Play size={14} /> Run
               </button>
             )}
@@ -731,6 +981,9 @@ export function CodingStudioSection({
               <button className={`btn ${drawerTab === 'terminal' ? 'btn-primary' : ''}`} style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => setDrawerTab('terminal')}>
                 <Terminal size={12} /> Terminal
               </button>
+              <button className={`btn ${drawerTab === 'runner' ? 'btn-primary' : ''}`} style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => { setDrawerTab('runner'); refreshDevServers(); }}>
+                <Server size={12} /> Runner
+              </button>
             </div>
             {drawerTab === 'files' && parentDir && (
               <button className="btn" style={{ padding: '2px 6px', fontSize: 11 }} onClick={() => loadTree(parentDir)}>
@@ -741,38 +994,165 @@ export function CodingStudioSection({
 
           {drawerTab === 'files' ? (
             <>
-              <div style={{ maxHeight: 170, overflowY: 'auto', borderBottom: '1px solid var(--border)', paddingBottom: 6 }}>
-                {entries.map((e) => (
+              <div className="row" style={{ gap: 4 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, fontSize: 11, padding: '4px 7px' }}
+                  placeholder="Search workspace files & code..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && runWorkspaceSearch()}
+                />
+                <button className="btn" style={{ padding: '4px 7px', fontSize: 11 }} onClick={runWorkspaceSearch} disabled={searchBusy}>
+                  <Search size={12} />
+                </button>
+                {searchResults.length > 0 && (
                   <button
-                    key={e.path}
-                    className={`nav-btn ${activeFile === e.path ? 'active' : ''}`}
-                    style={{ padding: '4px 6px', fontSize: 12 }}
-                    onClick={() => (e.isDir ? loadTree(e.path) : openFile(e.path))}
+                    className="btn"
+                    style={{ padding: '4px 6px', fontSize: 11 }}
+                    onClick={() => { setSearchQuery(''); setSearchResults([]); setSearchTruncated(false); }}
+                    title="Clear search"
                   >
-                    {e.isDir ? <Folder size={12} color="#fbbf24" /> : <FileCode size={12} color="#38bdf8" />}
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.name}</span>
+                    <X size={12} />
                   </button>
-                ))}
+                )}
               </div>
-              <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span className="muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 220 }}>
-                  {activeFile ? activeFile.split(/[\\/]/).pop() : 'Select a file'}
-                </span>
+
+              {searchResults.length > 0 ? (
+                <div style={{ maxHeight: 170, overflowY: 'auto', borderBottom: '1px solid var(--border)', paddingBottom: 6 }}>
+                  <div className="muted" style={{ fontSize: 10, marginBottom: 4 }}>
+                    {searchResults.length} match{searchResults.length === 1 ? '' : 'es'}{searchTruncated ? ' (truncated)' : ''}
+                  </div>
+                  {searchResults.map((m, idx) => (
+                    <button
+                      key={`${m.path}:${m.line}:${idx}`}
+                      className={`nav-btn ${activeFile === m.path ? 'active' : ''}`}
+                      style={{ padding: '4px 6px', fontSize: 11, flexDirection: 'column', alignItems: 'flex-start', gap: 1 }}
+                      onClick={() => openFile(m.path)}
+                    >
+                      <div className="row" style={{ gap: 4, width: '100%' }}>
+                        <FileCode size={11} color="#38bdf8" />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                          {m.relativePath}{m.line > 0 ? `:${m.line}` : ''}
+                        </span>
+                      </div>
+                      {m.matchType === 'content' && (
+                        <span className="muted" style={{ fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
+                          {m.text}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ maxHeight: 170, overflowY: 'auto', borderBottom: '1px solid var(--border)', paddingBottom: 6 }}>
+                  {entries.map((e) => (
+                    <button
+                      key={e.path}
+                      className={`nav-btn ${activeFile === e.path ? 'active' : ''}`}
+                      style={{ padding: '4px 6px', fontSize: 12 }}
+                      onClick={() => (e.isDir ? loadTree(e.path) : openFile(e.path))}
+                    >
+                      {e.isDir ? <Folder size={12} color="#fbbf24" /> : <FileCode size={12} color="#38bdf8" />}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
+                <div className="row" style={{ gap: 4, minWidth: 0 }}>
+                  <span className="muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 140 }}>
+                    {activeFile ? activeFile.split(/[\\/]/).pop() : 'Select a file'}
+                  </span>
+                  {activeFile && code !== originalCode && (
+                    <span className="badge badge-amber" style={{ fontSize: 10 }}>Draft</span>
+                  )}
+                </div>
                 <div className="row" style={{ gap: 4 }}>
-                  {saveMsg && <span className="badge badge-green">{saveMsg}</span>}
+                  {saveMsg && <span className="badge badge-green" style={{ fontSize: 10 }}>{saveMsg}</span>}
+                  {activeFile && code !== originalCode && (
+                    <>
+                      <button
+                        className={`btn ${showDiffPreview ? 'btn-primary' : ''}`}
+                        style={{ padding: '3px 7px', fontSize: 11 }}
+                        onClick={toggleDiffPreview}
+                        title="Preview diff before saving"
+                      >
+                        <GitCompare size={11} /> {showDiffPreview ? 'Edit' : 'Diff'}
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ padding: '3px 6px', fontSize: 11 }}
+                        onClick={() => { setCode(originalCode); setShowDiffPreview(false); setDiffData(null); }}
+                        title="Discard unsaved draft"
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    </>
+                  )}
                   <button className="btn btn-primary" style={{ padding: '3px 8px', fontSize: 11 }} onClick={saveFile} disabled={!activeFile}>
-                    <Save size={12} /> Save
+                    <Save size={12} /> {showDiffPreview ? 'Apply & Save' : 'Save'}
                   </button>
                 </div>
               </div>
-              <textarea
-                className="textarea"
-                style={{ flex: 1, fontFamily: 'Consolas, monospace', fontSize: 12, whiteSpace: 'pre', overflowX: 'auto' }}
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-              />
+
+              {showDiffPreview && diffData ? (
+                <div
+                  style={{
+                    flex: 1,
+                    overflowY: 'auto',
+                    background: '#050810',
+                    border: '1px solid var(--border)',
+                    borderRadius: 8,
+                    padding: 8,
+                    fontFamily: 'Consolas, monospace',
+                    fontSize: 11,
+                  }}
+                >
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6, paddingBottom: 4, borderBottom: '1px solid var(--border)' }}>
+                    <span style={{ color: '#34d399' }}>+{diffData.added} added</span>
+                    <span style={{ color: '#f87171' }}>-{diffData.removed} removed</span>
+                  </div>
+                  {!diffData.hasChanges ? (
+                    <div className="muted">No changes from saved file.</div>
+                  ) : (
+                    diffData.lines.map((line, i) => (
+                      <div
+                        key={i}
+                        style={{
+                          whiteSpace: 'pre',
+                          padding: '1px 4px',
+                          background:
+                            line.type === 'add'
+                              ? 'rgba(52, 211, 153, 0.14)'
+                              : line.type === 'remove'
+                                ? 'rgba(248, 113, 113, 0.14)'
+                                : 'transparent',
+                          color:
+                            line.type === 'add'
+                              ? '#6ee7b7'
+                              : line.type === 'remove'
+                                ? '#fca5a5'
+                                : '#94a3b8',
+                        }}
+                      >
+                        {line.type === 'add' ? '+ ' : line.type === 'remove' ? '- ' : '  '}
+                        {line.text}
+                      </div>
+                    ))
+                  )}
+                </div>
+              ) : (
+                <textarea
+                  className="textarea"
+                  style={{ flex: 1, fontFamily: 'Consolas, monospace', fontSize: 12, whiteSpace: 'pre', overflowX: 'auto' }}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+              )}
             </>
-          ) : (
+          ) : drawerTab === 'terminal' ? (
             <>
               <div className="row">
                 <input
@@ -790,9 +1170,74 @@ export function CodingStudioSection({
                 {termOut || 'Integrated terminal ready.'}
               </div>
             </>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', flex: 1 }}>
+              <div style={{ fontWeight: 600, fontSize: 12 }}>Quick Code Runner</div>
+              <div className="row" style={{ gap: 6 }}>
+                <select className="input" style={{ width: 'auto', padding: '4px 6px', fontSize: 11 }} value={runnerLang} onChange={(e) => setRunnerLang(e.target.value as any)}>
+                  <option value="javascript">JavaScript (Node)</option>
+                  <option value="python">Python</option>
+                  <option value="powershell">PowerShell</option>
+                </select>
+                {activeFile && (
+                  <button className="btn" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => setRunnerCode(code)}>
+                    Load Active File
+                  </button>
+                )}
+                <button className="btn btn-primary" style={{ padding: '3px 8px', fontSize: 11, marginLeft: 'auto' }} onClick={runQuickSnippet} disabled={runnerBusy}>
+                  <Play size={11} /> {runnerBusy ? 'Running...' : 'Run'}
+                </button>
+              </div>
+              <textarea
+                className="textarea"
+                style={{ minHeight: 110, fontFamily: 'Consolas, monospace', fontSize: 11 }}
+                value={runnerCode}
+                onChange={(e) => setRunnerCode(e.target.value)}
+              />
+              {runnerOut && <pre className="log-box" style={{ maxHeight: 130, margin: 0 }}>{runnerOut}</pre>}
+
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, fontWeight: 600, fontSize: 12 }}>
+                Dev Servers &amp; Cookbook Tasks
+              </div>
+              <div className="row" style={{ gap: 4 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, fontFamily: 'Consolas, monospace', fontSize: 11 }}
+                  value={newServerCmd}
+                  onChange={(e) => setNewServerCmd(e.target.value)}
+                  placeholder="npm run dev / npm test..."
+                />
+                <button className="btn btn-primary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={startDevServer}>
+                  Start
+                </button>
+              </div>
+              {devServers.map((srv) => (
+                <div key={srv.id} className="row" style={{ justifyContent: 'space-between', fontSize: 11, background: 'var(--bg-0)', padding: '5px 8px', borderRadius: 6 }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <strong>{srv.status === 'running' ? '●' : '○'}</strong> {srv.name}
+                  </span>
+                  <div className="row" style={{ gap: 4 }}>
+                    <button className="btn" style={{ padding: '2px 6px', fontSize: 10 }} onClick={() => viewServerOutput(srv.id)}>Logs</button>
+                    {srv.status === 'running' && (
+                      <button className="btn btn-danger" style={{ padding: '2px 6px', fontSize: 10 }} onClick={() => stopDevServer(srv.id)}>Stop</button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {selectedServerLogs.length > 0 && (
+                <pre className="log-box" style={{ maxHeight: 130, margin: 0 }}>{selectedServerLogs.join('\n')}</pre>
+              )}
+            </div>
           )}
         </div>
       )}
+
+      <GalleryPickerModal
+        open={galleryOpen}
+        onClose={() => setGalleryOpen(false)}
+        onSelect={(att) => setSessionAttachments((prev) => [...prev, att])}
+        title="Import Image into Coding Session"
+      />
     </div>
   );
 }

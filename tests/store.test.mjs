@@ -76,6 +76,7 @@ describe('server/store.mjs', () => {
       'llama_config.json',
       'section_models.json',
       'search_resources.json',
+      'security_policy.json',
     ]);
 
     for (const file of ARCHIVE_FILES) {

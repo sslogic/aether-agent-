@@ -15,6 +15,14 @@ const COLLECTION_REGISTRY = [
   { name: 'code_projects', archive: true },
   { name: 'code_threads', archive: false },
   { name: 'mcp_servers', archive: true },
+  { name: 'research_reports', archive: true },
+  { name: 'security_audit', archive: false },
+  { name: 'gallery_images', archive: true },
+  { name: 'gallery_albums', archive: true },
+  { name: 'gallery_items', archive: false },
+  { name: 'search_learning', archive: true },
+  { name: 'agent_memory', archive: true },
+  { name: 'agent_skills', archive: true },
 ];
 
 const CONFIG_ARCHIVE_FILES = [
@@ -23,6 +31,7 @@ const CONFIG_ARCHIVE_FILES = [
   'llama_config.json',
   'section_models.json',
   'search_resources.json',
+  'security_policy.json',
 ];
 
 export const ALLOWED_COLLECTIONS = new Set(COLLECTION_REGISTRY.map((c) => c.name));

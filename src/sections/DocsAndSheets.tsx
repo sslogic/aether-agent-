@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FileText, Table2, Plus, Save, Download, Sparkles } from 'lucide-react';
+import { FileText, Table2, Plus, Save, Download, Sparkles, Upload, Image as ImageIcon } from 'lucide-react';
 import { apiGet, apiPost } from '../lib/api';
+import { ImportedAttachment, readFileAsAttachment } from '../lib/importBridge';
+import { GalleryPickerModal } from './GalleryPickerModal';
 
 interface DocItem {
   id: string;
@@ -79,7 +81,17 @@ function evalCell(raw: string, grid: string[][]): string {
   return raw;
 }
 
-export function DocsAndSheetsSection() {
+export function DocsAndSheetsSection({
+  pendingImport,
+  onConsumeImport,
+  pendingGalleryImage,
+  onConsumeGalleryImage,
+}: {
+  pendingImport?: ImportedAttachment | null;
+  onConsumeImport?: () => void;
+  pendingGalleryImage?: { title?: string; name?: string; imageUrl?: string; url?: string; dataUrl?: string } | null;
+  onConsumeGalleryImage?: () => void;
+} = {}) {
   const [mode, setMode] = useState<'docs' | 'sheets' | 'scratchpad'>('docs');
   const [docs, setDocs] = useState<DocItem[]>([]);
   const [activeDocId, setActiveDocId] = useState<string>('');
@@ -93,7 +105,9 @@ export function DocsAndSheetsSection() {
   const [spBusy, setSpBusy] = useState(false);
   const [spNotes, setSpNotes] = useState('');
   const [spFinal, setSpFinal] = useState('');
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const editorRef = useRef<HTMLDivElement>(null);
+  const importFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     apiGet<DocItem[]>('/store/docs')
@@ -197,6 +211,92 @@ export function DocsAndSheetsSection() {
     a.click();
   }
 
+  function insertAttachmentIntoDoc(att: ImportedAttachment) {
+    if (!activeDoc) return;
+    setMode('docs');
+    let snippet = '';
+    if (att.kind === 'image' && att.imageUrl) {
+      snippet = `<figure style="margin:12px 0;"><img src="${att.imageUrl}" alt="${att.name.replace(/"/g, '&quot;')}" style="max-width:100%;border-radius:8px;" /><figcaption style="font-size:12px;opacity:0.75;">${att.name}</figcaption></figure>`;
+    } else if (att.textContent) {
+      const escaped = att.textContent
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      snippet = att.name.endsWith('.html') ? att.textContent : `<h3>${att.name}</h3><pre style="white-space:pre-wrap;">${escaped}</pre>`;
+    }
+    if (!snippet) return;
+    const updatedHtml = `${activeDoc.html || ''}${snippet}`;
+    if (editorRef.current) editorRef.current.innerHTML = updatedHtml;
+    const next = docs.map((d) =>
+      d.id === activeDoc.id ? { ...d, html: updatedHtml, updatedAt: new Date().toISOString() } : d
+    );
+    saveDocs(next);
+    setAiStatus(`Imported "${att.name}" into ${activeDoc.title}`);
+  }
+
+  useEffect(() => {
+    if (pendingImport && activeDoc) {
+      insertAttachmentIntoDoc(pendingImport);
+      onConsumeImport?.();
+    }
+  }, [pendingImport, activeDocId]);
+
+  useEffect(() => {
+    if (!pendingGalleryImage) return;
+    const title = pendingGalleryImage.title || pendingGalleryImage.name || 'Gallery Image';
+    const url = pendingGalleryImage.imageUrl || pendingGalleryImage.url || pendingGalleryImage.dataUrl || '';
+    if (!url) {
+      onConsumeGalleryImage?.();
+      return;
+    }
+    setMode('docs');
+    const safeTitle = title.replace(/"/g, '&quot;');
+    const markdownLine = `![${title}](${url})`;
+    const snippet = `<figure style="margin:12px 0;"><img src="${url}" alt="${safeTitle}" style="max-width:100%;border-radius:8px;" /><figcaption style="font-size:12px;opacity:0.75;">${markdownLine}</figcaption></figure>`;
+    if (activeDoc) {
+      const updatedHtml = `${activeDoc.html || ''}${snippet}`;
+      if (editorRef.current) editorRef.current.innerHTML = updatedHtml;
+      const next = docs.map((d) =>
+        d.id === activeDoc.id ? { ...d, html: updatedHtml, updatedAt: new Date().toISOString() } : d
+      );
+      saveDocs(next);
+      setAiStatus(`Inserted "${title}" into ${activeDoc.title}`);
+    } else {
+      const created: DocItem = {
+        id: crypto.randomUUID(),
+        title: title,
+        html: snippet,
+        updatedAt: new Date().toISOString(),
+      };
+      saveDocs([created, ...docs]);
+      setActiveDocId(created.id);
+      setAiStatus(`Created doc with "${title}"`);
+    }
+    onConsumeGalleryImage?.();
+  }, [pendingGalleryImage, activeDocId]);
+
+  async function handleDeviceImport(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    if (mode === 'sheets' && file.name.toLowerCase().endsWith('.csv') && activeSheet) {
+      const text = await file.text();
+      const parsedRows = text
+        .split(/\r?\n/)
+        .filter((l) => l.trim().length > 0)
+        .map((line) => line.split(',').map((c) => c.replace(/^"|"$/g, '').trim()));
+      if (parsedRows.length > 0) {
+        const nextSheets = sheets.map((s) =>
+          s.id === activeSheet.id ? { ...s, rows: parsedRows, updatedAt: new Date().toISOString() } : s
+        );
+        saveSheets(nextSheets);
+        setAiStatus(`Imported CSV "${file.name}" (${parsedRows.length} rows)`);
+      }
+      return;
+    }
+    const att = await readFileAsAttachment(file);
+    insertAttachmentIntoDoc(att);
+  }
+
   function exportDocHtml() {
     if (!activeDoc) return;
     const blob = new Blob([`<!doctype html><html><body>${activeDoc.html}</body></html>`], { type: 'text/html' });
@@ -247,6 +347,24 @@ export function DocsAndSheetsSection() {
           </button>
         </div>
         <div className="row">
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".txt,.md,.html,.csv,.json,image/*"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              handleDeviceImport(e.target.files).catch(() => {});
+              e.currentTarget.value = '';
+            }}
+          />
+          <button className="btn" onClick={() => importFileRef.current?.click()}>
+            <Upload size={14} /> Import File
+          </button>
+          {mode === 'docs' && (
+            <button className="btn" onClick={() => setGalleryOpen(true)}>
+              <ImageIcon size={14} /> Insert from Gallery
+            </button>
+          )}
           {mode === 'docs' ? (
             <>
               <button className="btn" onClick={newDoc}><Plus size={14} /> New Doc</button>
@@ -511,6 +629,13 @@ export function DocsAndSheetsSection() {
           </div>
         </div>
       )}
+
+      <GalleryPickerModal
+        open={galleryOpen}
+        onClose={() => setGalleryOpen(false)}
+        onSelect={(att) => insertAttachmentIntoDoc(att)}
+        title="Insert Image into Document"
+      />
     </div>
   );
 }
