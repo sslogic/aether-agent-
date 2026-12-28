@@ -1,40 +1,61 @@
-import fs from 'fs';
-import path from 'path';
-import { spawn } from 'child_process';
-import { scanHardware } from './hardware.mjs';
+import fs from "fs";
+import path from "path";
+import { spawn } from "child_process";
+import { scanHardware } from "./hardware.mjs";
 
 let llamaProc = null;
 let llamaLogs = [];
 let activeJob = null;
-const AETHER_HOME = process.env.AETHER_HOME || path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
-const CONFIG_FILE = path.join(AETHER_HOME, 'data', 'llama_config.json');
-const SETUP_CONFIG_FILE = path.join(AETHER_HOME, 'data', 'setup_config.json');
+const AETHER_HOME =
+  process.env.AETHER_HOME ||
+  path.join(
+    path.dirname(
+      new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")
+    ),
+    ".."
+  );
+const CONFIG_FILE = path.join(AETHER_HOME, "data", "llama_config.json");
+const SETUP_CONFIG_FILE = path.join(AETHER_HOME, "data", "setup_config.json");
 
 function getSavedApiKey() {
   try {
     if (fs.existsSync(SETUP_CONFIG_FILE)) {
-      const cfg = JSON.parse(fs.readFileSync(SETUP_CONFIG_FILE, 'utf-8'));
-      return cfg.apiKey || '';
+      const cfg = JSON.parse(fs.readFileSync(SETUP_CONFIG_FILE, "utf-8"));
+      return cfg.apiKey || "";
     }
   } catch {
     // ignore
   }
-  return '';
+  return "";
 }
 
 let activeConfig = {
-  endpoint: 'http://127.0.0.1:8080/v1',
-  llamaServerPath: path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'bin', 'llama', 'llama-server.exe'),
-  modelsDir: path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'models'),
-  activeModelPath: '',
+  endpoint: "http://127.0.0.1:8080/v1",
+  llamaServerPath: path.join(
+    path.dirname(
+      new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")
+    ),
+    "..",
+    "bin",
+    "llama",
+    "llama-server.exe"
+  ),
+  modelsDir: path.join(
+    path.dirname(
+      new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")
+    ),
+    "..",
+    "models"
+  ),
+  activeModelPath: "",
   gpuLayers: 99,
   ctxSize: 8192,
   threads: 8,
   moeCpuShare: true,
   flashAttn: true,
   jinja: true,
-  kvCacheType: 'q8_0',
-  reasoningEffort: 'high',
+  kvCacheType: "q8_0",
+  reasoningEffort: "high",
   autoLoadOnStartup: true,
   port: 8080,
 };
@@ -42,7 +63,7 @@ let activeConfig = {
 function loadSavedConfig() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
-      const saved = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      const saved = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf-8"));
       activeConfig = { ...activeConfig, ...saved };
     }
   } catch {
@@ -54,7 +75,11 @@ function saveConfig() {
   try {
     const dir = path.dirname(CONFIG_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(activeConfig, null, 2), 'utf-8');
+    fs.writeFileSync(
+      CONFIG_FILE,
+      JSON.stringify(activeConfig, null, 2),
+      "utf-8"
+    );
   } catch {
     // ignore
   }
@@ -63,7 +88,9 @@ function saveConfig() {
 loadSavedConfig();
 
 export async function autoStartOnBoot() {
-  if (/^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(activeConfig.endpoint || '')) {
+  if (
+    /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(activeConfig.endpoint || "")
+  ) {
     pushLog(`Using remote LLM endpoint: ${activeConfig.endpoint}`);
     return;
   }
@@ -71,9 +98,12 @@ export async function autoStartOnBoot() {
 
   // 1. Check if llama-server or Ollama is already running
   for (const probe of [
-    { url: 'http://127.0.0.1:8080/v1/models', ep: 'http://127.0.0.1:8080/v1' },
-    { url: 'http://127.0.0.1:11434/v1/models', ep: 'http://127.0.0.1:11434/v1' },
-    { url: 'http://127.0.0.1:1234/v1/models', ep: 'http://127.0.0.1:1234/v1' },
+    { url: "http://127.0.0.1:8080/v1/models", ep: "http://127.0.0.1:8080/v1" },
+    {
+      url: "http://127.0.0.1:11434/v1/models",
+      ep: "http://127.0.0.1:11434/v1",
+    },
+    { url: "http://127.0.0.1:1234/v1/models", ep: "http://127.0.0.1:1234/v1" },
   ]) {
     try {
       const res = await fetch(probe.url, { signal: AbortSignal.timeout(1200) });
@@ -92,11 +122,14 @@ export async function autoStartOnBoot() {
     const hw = await scanHardware();
     const hasGpu = (hw?.recommendations?.maxVramGB || 0) > 0;
     if (hasGpu) {
-      if (!activeConfig.gpuLayers || activeConfig.gpuLayers <= 0) activeConfig.gpuLayers = 35;
-      pushLog(`GPU detected (${hw.recommendations.maxVramGB} GB VRAM) — using Vulkan GPU build with -ngl ${activeConfig.gpuLayers}`);
+      if (!activeConfig.gpuLayers || activeConfig.gpuLayers <= 0)
+        activeConfig.gpuLayers = 35;
+      pushLog(
+        `GPU detected (${hw.recommendations.maxVramGB} GB VRAM) — using Vulkan GPU build with -ngl ${activeConfig.gpuLayers}`
+      );
     } else {
       activeConfig.gpuLayers = 0;
-      pushLog('No dedicated GPU detected — falling back to CPU mode (-ngl 0)');
+      pushLog("No dedicated GPU detected — falling back to CPU mode (-ngl 0)");
     }
     saveConfig();
   } catch {
@@ -116,7 +149,9 @@ export async function autoStartOnBoot() {
     pushLog(`Auto-loading model on startup: ${path.basename(modelPath)}`);
     startLlamaServer({ activeModelPath: modelPath });
   } else {
-    pushLog('Auto-load enabled, but no .gguf model configured yet. Select one in Model Hub & Loader.');
+    pushLog(
+      "Auto-load enabled, but no .gguf model configured yet. Select one in Model Hub & Loader."
+    );
   }
 }
 
@@ -153,7 +188,7 @@ export function scanLocalGgufModels(dirPath) {
         const full = path.join(dir, e.name);
         if (e.isDirectory()) {
           walk(full, depth + 1);
-        } else if (e.name.toLowerCase().endsWith('.gguf')) {
+        } else if (e.name.toLowerCase().endsWith(".gguf")) {
           const stat = fs.statSync(full);
           results.push({
             name: e.name,
@@ -172,43 +207,49 @@ export function scanLocalGgufModels(dirPath) {
 
 export function startLlamaServer(opts = {}) {
   if (llamaProc && !llamaProc.killed) {
-    return { ok: false, error: 'llama-server is already running' };
+    return { ok: false, error: "llama-server is already running" };
   }
   activeConfig = { ...activeConfig, ...opts };
   saveConfig();
   if (!activeConfig.activeModelPath) {
-    return { ok: false, error: 'Please select a .gguf model file first' };
+    return { ok: false, error: "Please select a .gguf model file first" };
   }
 
   const args = [
-    '-m',
+    "-m",
     activeConfig.activeModelPath,
-    '--port',
+    "--port",
     String(activeConfig.port || 8080),
-    '--host',
-    '127.0.0.1',
-    '-ngl',
+    "--host",
+    "127.0.0.1",
+    "-ngl",
     String(activeConfig.gpuLayers ?? 35),
-    '--ctx-size',
+    "--ctx-size",
     String(activeConfig.ctxSize || 8192),
-    '--threads',
+    "--threads",
     String(activeConfig.threads || 8),
   ];
-  if (activeConfig.flashAttn) args.push('--flash-attn', 'on');
-  if (activeConfig.jinja !== false) args.push('--jinja');
-  if (activeConfig.kvCacheType) args.push('-ctk', activeConfig.kvCacheType, '-ctv', activeConfig.kvCacheType);
-  if (activeConfig.moeCpuShare) args.push('--cpu-moe');
+  if (activeConfig.flashAttn) args.push("--flash-attn", "on");
+  if (activeConfig.jinja !== false) args.push("--jinja");
+  if (activeConfig.kvCacheType)
+    args.push(
+      "-ctk",
+      activeConfig.kvCacheType,
+      "-ctv",
+      activeConfig.kvCacheType
+    );
+  if (activeConfig.moeCpuShare) args.push("--cpu-moe");
 
-  pushLog(`Starting: ${activeConfig.llamaServerPath} ${args.join(' ')}`);
+  pushLog(`Starting: ${activeConfig.llamaServerPath} ${args.join(" ")}`);
   try {
-    llamaProc = spawn(activeConfig.llamaServerPath, args, { stdio: 'pipe' });
-    llamaProc.stdout?.on('data', (d) => pushLog(d.toString().trim()));
-    llamaProc.stderr?.on('data', (d) => pushLog(d.toString().trim()));
-    llamaProc.on('error', (err) => {
+    llamaProc = spawn(activeConfig.llamaServerPath, args, { stdio: "pipe" });
+    llamaProc.stdout?.on("data", (d) => pushLog(d.toString().trim()));
+    llamaProc.stderr?.on("data", (d) => pushLog(d.toString().trim()));
+    llamaProc.on("error", (err) => {
       pushLog(`Error: ${err.message}`);
       llamaProc = null;
     });
-    llamaProc.on('close', (code) => {
+    llamaProc.on("close", (code) => {
       pushLog(`llama-server exited with code ${code}`);
       llamaProc = null;
     });
@@ -223,18 +264,36 @@ export function stopLlamaServer() {
   if (llamaProc && !llamaProc.killed) {
     llamaProc.kill();
     llamaProc = null;
-    pushLog('Stopped llama-server');
+    pushLog("Stopped llama-server");
     return { ok: true };
   }
-  return { ok: false, error: 'llama-server is not running' };
+  return { ok: false, error: "llama-server is not running" };
 }
 
-export async function chatCompletion({ endpoint, model, messages, temperature = 0.7, section = 'chat' }) {
-  const baseUrl = (endpoint || activeConfig.endpoint || 'http://127.0.0.1:8080/v1').replace(/\/$/, '');
-  const modelName = model || 'local-model';
+export async function chatCompletion({
+  endpoint,
+  model,
+  messages,
+  temperature = 0.7,
+  section = "chat",
+}) {
+  const baseUrl = (
+    endpoint ||
+    activeConfig.endpoint ||
+    "http://127.0.0.1:8080/v1"
+  ).replace(/\/$/, "");
+  const modelName = model || "local-model";
   const startedAt = Date.now();
-  activeJob = { section, model: modelName, endpoint: baseUrl, stage: 'Sending prompt...', startedAt };
-  pushLog(`[${section}] Sending ${messages?.length || 0} msg(s) to ${modelName} (${baseUrl})...`);
+  activeJob = {
+    section,
+    model: modelName,
+    endpoint: baseUrl,
+    stage: "Sending prompt...",
+    startedAt,
+  };
+  pushLog(
+    `[${section}] Sending ${messages?.length || 0} msg(s) to ${modelName} (${baseUrl})...`
+  );
 
   const isRemote = /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(baseUrl);
   const payload = {
@@ -250,39 +309,92 @@ export async function chatCompletion({ endpoint, model, messages, temperature = 
     payload.repeat_penalty = 1.0;
     payload.frequency_penalty = 0;
     payload.presence_penalty = 0;
-    payload.reasoning_effort = activeConfig.reasoningEffort || 'high';
+    payload.reasoning_effort = activeConfig.reasoningEffort || "high";
   }
   try {
-    activeJob = { section, model: modelName, endpoint: baseUrl, stage: 'Waiting for model response...', startedAt };
+    activeJob = {
+      section,
+      model: modelName,
+      endpoint: baseUrl,
+      stage: "Waiting for model response...",
+      startedAt,
+    };
     const headers = {
-      'Content-Type': 'application/json',
-      'ngrok-skip-browser-warning': 'true',
+      "Content-Type": "application/json",
+      "ngrok-skip-browser-warning": "true",
     };
     const resolvedKey = activeConfig.apiKey || getSavedApiKey();
     if (resolvedKey && isRemote) {
       headers.Authorization = `Bearer ${resolvedKey}`;
     }
     let res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
+      method: "POST",
       headers,
       body: JSON.stringify(payload),
     });
     // If remote Ollama/Colab returns 404 "model not found", pull the exact requested model onto Colab automatically
     if (res.status === 404 && isRemote) {
       try {
-        const ollamaOrigin = baseUrl.replace(/\/v1\/?$/, '');
+        const ollamaOrigin = baseUrl.replace(/\/v1\/?$/, "");
         pushLog(`[${section}] Pulling "${payload.model}" onto Colab Ollama...`);
-        activeJob = { section, model: payload.model, endpoint: baseUrl, stage: `Pulling ${payload.model} onto Colab...`, startedAt };
+        activeJob = {
+          section,
+          model: payload.model,
+          endpoint: baseUrl,
+          stage: `Pulling ${payload.model} onto Colab...`,
+          startedAt,
+        };
         const pullRes = await fetch(`${ollamaOrigin}/api/pull`, {
-          method: 'POST',
+          method: "POST",
           headers,
-          body: JSON.stringify({ name: payload.model, stream: false }),
+          body: JSON.stringify({ name: payload.model, stream: true }),
         });
         if (pullRes.ok) {
-          pushLog(`[${section}] Pulled "${payload.model}"! Retrying request...`);
-          activeJob = { section, model: payload.model, endpoint: baseUrl, stage: 'Waiting for model response...', startedAt };
+          if (pullRes.body) {
+            const pullReader = pullRes.body.getReader();
+            const pullDecoder = new TextDecoder();
+            let pullBuf = "";
+            while (true) {
+              const { done, value } = await pullReader.read();
+              if (done) break;
+              pullBuf += pullDecoder.decode(value, { stream: true });
+              const lines = pullBuf.split("\n");
+              pullBuf = lines.pop() || "";
+              for (const line of lines) {
+                if (!line.trim()) continue;
+                try {
+                  const ev = JSON.parse(line);
+                  if (ev.status) {
+                    const pct =
+                      ev.total && ev.completed
+                        ? ` (${Math.round((ev.completed / ev.total) * 100)}%)`
+                        : "";
+                    activeJob = {
+                      section,
+                      model: payload.model,
+                      endpoint: baseUrl,
+                      stage: `Colab pulling ${payload.model}: ${ev.status}${pct}`,
+                      startedAt,
+                    };
+                  }
+                } catch {
+                  // ignore partial JSON
+                }
+              }
+            }
+          }
+          pushLog(
+            `[${section}] Pulled "${payload.model}"! Retrying request...`
+          );
+          activeJob = {
+            section,
+            model: payload.model,
+            endpoint: baseUrl,
+            stage: "Waiting for model response...",
+            startedAt,
+          };
           res = await fetch(`${baseUrl}/chat/completions`, {
-            method: 'POST',
+            method: "POST",
             headers,
             body: JSON.stringify(payload),
           });
@@ -297,25 +409,25 @@ export async function chatCompletion({ endpoint, model, messages, temperature = 
       pushLog(`[${section}] Error (${res.status}) after ${elapsed}s`);
       throw new Error(`LLM endpoint error (${res.status}): ${text}`);
     }
-    let reply = '';
+    let reply = "";
     if (payload.stream && res.body) {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let buf = '';
+      let buf = "";
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop() || '';
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
         for (const line of lines) {
           const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
+          if (!trimmed.startsWith("data:")) continue;
           const chunkStr = trimmed.slice(5).trim();
-          if (chunkStr === '[DONE]') continue;
+          if (chunkStr === "[DONE]") continue;
           try {
             const parsed = JSON.parse(chunkStr);
-            const delta = parsed.choices?.[0]?.delta?.content || '';
+            const delta = parsed.choices?.[0]?.delta?.content || "";
             if (delta) reply += delta;
           } catch {
             // ignore partial SSE chunk
@@ -324,13 +436,17 @@ export async function chatCompletion({ endpoint, model, messages, temperature = 
       }
     } else {
       const data = await res.json();
-      reply = data.choices?.[0]?.message?.content || '';
+      reply = data.choices?.[0]?.message?.content || "";
     }
-    pushLog(`[${section}] Reply received from ${modelName} (${reply.length} chars in ${elapsed}s)`);
+    pushLog(
+      `[${section}] Reply received from ${modelName} (${reply.length} chars in ${elapsed}s)`
+    );
     return reply;
   } catch (err) {
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
-    pushLog(`[${section}] Failed after ${elapsed}s: ${err.message.slice(0, 120)}`);
+    pushLog(
+      `[${section}] Failed after ${elapsed}s: ${err.message.slice(0, 120)}`
+    );
     throw err;
   } finally {
     activeJob = null;
