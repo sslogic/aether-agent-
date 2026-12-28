@@ -14,6 +14,7 @@ const COLLECTION_REGISTRY = [
   { name: 'brainstorm_notes', archive: false },
   { name: 'code_projects', archive: true },
   { name: 'code_threads', archive: false },
+  { name: 'mcp_servers', archive: true },
 ];
 
 const CONFIG_ARCHIVE_FILES = [

@@ -14,6 +14,7 @@ import {
   Wand2,
   Code2,
   Rocket,
+  Plug,
 } from 'lucide-react';
 import { apiGet, apiPost } from './lib/api';
 import { HardwareScannerSection, ModelHubSection, SectionModelMap } from './sections/ModelsAndHardware';
@@ -25,10 +26,12 @@ import { CreativeWritingStudioSection } from './sections/CreativeWritingStudio';
 import { OsintAndFaceSection } from './sections/OsintAndFace';
 import { MediaStudioSection, BrainstormingSection } from './sections/MediaAndBrainstorm';
 import { CodingStudioSection, FeatureIntegratorSection } from './sections/CodingStudio';
+import { ObsidianAndMcpSection } from './sections/ObsidianAndMcp';
 
 type TabId =
   | 'wizard'
   | 'chat'
+  | 'plugins'
   | 'hardware'
   | 'models'
   | 'colab'
@@ -83,6 +86,38 @@ export function App() {
       });
       return;
     }
+    if (choice === 'openai') {
+      if (!cfg.openai?.apiKey) {
+        setTab('plugins');
+        return;
+      }
+      await saveSectionModels({
+        ...sectionModels,
+        [secKey]: {
+          ...current,
+          provider: 'openai',
+          endpoint: cfg.openai.baseUrl || 'https://api.openai.com/v1',
+          model: cfg.openai.defaultModel || 'gpt-4o-mini',
+        },
+      });
+      return;
+    }
+    if (choice === 'anthropic') {
+      if (!cfg.anthropic?.apiKey) {
+        setTab('plugins');
+        return;
+      }
+      await saveSectionModels({
+        ...sectionModels,
+        [secKey]: {
+          ...current,
+          provider: 'anthropic',
+          endpoint: cfg.anthropic.baseUrl || 'https://api.anthropic.com',
+          model: cfg.anthropic.defaultModel || 'claude-3-7-sonnet-latest',
+        },
+      });
+      return;
+    }
     if (choice === 'api') {
       const apiBase = (cfg.apiBaseUrl || '').replace(/\/$/, '');
       if (!apiBase) {
@@ -100,6 +135,11 @@ export function App() {
   const [chatHistory, setChatHistory] = useState<{ role: 'user' | 'assistant'; content: string }[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatElapsed, setChatElapsed] = useState(0);
+  const [useObsidianMemory, setUseObsidianMemory] = useState(true);
+  const [useMcpTools, setUseMcpTools] = useState(true);
+  const [pendingApprovals, setPendingApprovals] = useState<
+    { id: string; name: string; serverName: string; arguments: Record<string, any> }[]
+  >([]);
 
   useEffect(() => {
     if (!chatBusy) {
@@ -155,18 +195,34 @@ export function App() {
     setSectionModels(saved);
   }
 
-  async function sendChat() {
-    if (!chatInput.trim() || chatBusy) return;
-    const nextHistory = [...chatHistory, { role: 'user' as const, content: chatInput.trim() }];
-    setChatHistory(nextHistory);
-    setChatInput('');
+  async function sendChat(approvedIds: string[] = []) {
+    const isApprovalResume = approvedIds.length > 0;
+    if (!isApprovalResume && (!chatInput.trim() || chatBusy)) return;
+    const nextHistory = isApprovalResume
+      ? chatHistory
+      : [...chatHistory, { role: 'user' as const, content: chatInput.trim() }];
+    if (!isApprovalResume) {
+      setChatHistory(nextHistory);
+      setChatInput('');
+    }
+    setPendingApprovals([]);
     setChatBusy(true);
     try {
-      const res = await apiPost<{ reply: string }>('/llama/chat', {
+      const res = await apiPost<{
+        reply: string;
+        pendingApprovals?: { id: string; name: string; serverName: string; arguments: Record<string, any> }[];
+      }>('/llama/chat', {
         section: 'chat',
         messages: nextHistory,
+        useObsidianMemory,
+        useMcpTools,
+        approvedToolCallIds: approvedIds,
       });
-      setChatHistory([...nextHistory, { role: 'assistant', content: res.reply }]);
+      if (res.pendingApprovals && res.pendingApprovals.length > 0) {
+        setPendingApprovals(res.pendingApprovals);
+      } else {
+        setChatHistory([...nextHistory, { role: 'assistant', content: res.reply }]);
+      }
     } catch (e: any) {
       setChatHistory([...nextHistory, { role: 'assistant', content: `Error: ${e.message}` }]);
     } finally {
@@ -202,6 +258,9 @@ export function App() {
         </button>
         <button className={`nav-btn ${tab === 'chat' ? 'active' : ''}`} onClick={() => setTab('chat')}>
           <MessageSquare size={16} /> Agent Chat
+        </button>
+        <button className={`nav-btn ${tab === 'plugins' ? 'active' : ''}`} onClick={() => setTab('plugins')}>
+          <Plug size={16} /> Obsidian &amp; MCP
         </button>
 
         <div className="nav-group-label">Coding & Self-Upgrade</div>
@@ -269,14 +328,20 @@ export function App() {
               value={
                 (sectionModels[tab === 'creative' ? 'books' : tab]?.provider || 'llama.cpp') === 'colab-ollama'
                   ? 'colab'
-                  : (sectionModels[tab === 'creative' ? 'books' : tab]?.provider || 'llama.cpp') === 'external-api'
-                    ? 'api'
-                    : 'local'
+                  : (sectionModels[tab === 'creative' ? 'books' : tab]?.provider || 'llama.cpp') === 'openai'
+                    ? 'openai'
+                    : (sectionModels[tab === 'creative' ? 'books' : tab]?.provider || 'llama.cpp') === 'anthropic'
+                      ? 'anthropic'
+                      : (sectionModels[tab === 'creative' ? 'books' : tab]?.provider || 'llama.cpp') === 'external-api'
+                        ? 'api'
+                        : 'local'
               }
               onChange={(e) => handleQuickBackendSwitch(e.target.value)}
               title="Quick-switch active model backend"
             >
               <option value="local">Local (llama.cpp)</option>
+              <option value="openai">OpenAI (Native)</option>
+              <option value="anthropic">Claude (Anthropic)</option>
               <option value="colab">Google Colab GPU</option>
               <option value="api">External API</option>
             </select>
@@ -295,6 +360,7 @@ export function App() {
               }}
             />
           )}
+          {tab === 'plugins' && <ObsidianAndMcpSection />}
           {tab === 'hardware' && <HardwareScannerSection />}
           {tab === 'models' && (
             <ModelHubSection sectionModels={sectionModels} onSaveSectionModels={saveSectionModels} />
@@ -322,12 +388,22 @@ export function App() {
           {tab === 'chat' && (
             <div className="card" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 110px)' }}>
               <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                <div className="card-title" style={{ margin: 0 }}><MessageSquare size={16} /> Local Agent Chat</div>
-                {chatHistory.length > 0 && (
-                  <button className="btn btn-danger" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setChatHistory([])}>
-                    Clear Chat
-                  </button>
-                )}
+                <div className="card-title" style={{ margin: 0 }}><MessageSquare size={16} /> Agent Chat</div>
+                <div className="row" style={{ gap: 12 }}>
+                  <label className="row" style={{ gap: 4, fontSize: 12, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={useObsidianMemory} onChange={(e) => setUseObsidianMemory(e.target.checked)} />
+                    Obsidian Memory
+                  </label>
+                  <label className="row" style={{ gap: 4, fontSize: 12, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={useMcpTools} onChange={(e) => setUseMcpTools(e.target.checked)} />
+                    MCP Tools
+                  </label>
+                  {chatHistory.length > 0 && (
+                    <button className="btn btn-danger" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setChatHistory([])}>
+                      Clear Chat
+                    </button>
+                  )}
+                </div>
               </div>
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, padding: '8px 0' }}>
                 {chatHistory.length === 0 && (
@@ -377,16 +453,34 @@ export function App() {
                   </div>
                 )}
               </div>
+              {pendingApprovals.length > 0 && (
+                <div style={{ padding: 10, border: '1px solid #f59e0b', borderRadius: 8, marginTop: 8, background: 'rgba(245,158,11,0.08)' }}>
+                  <div style={{ fontWeight: 600, marginBottom: 6 }}>Tool Approval Required</div>
+                  {pendingApprovals.map((p) => (
+                    <div key={p.id} style={{ fontSize: 12, marginBottom: 4 }}>
+                      <code>{p.serverName}</code> → <strong>{p.name}</strong>: <code>{JSON.stringify(p.arguments)}</code>
+                    </div>
+                  ))}
+                  <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                    <button className="btn btn-primary" onClick={() => sendChat(pendingApprovals.map((p) => p.id))}>
+                      Approve &amp; Run
+                    </button>
+                    <button className="btn btn-danger" onClick={() => setPendingApprovals([])}>
+                      Deny
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="row" style={{ marginTop: 10 }}>
                 <input
                   className="input"
                   style={{ flex: 1 }}
-                  placeholder="Message your local model..."
+                  placeholder="Message your model..."
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && sendChat()}
                 />
-                <button className="btn btn-primary" onClick={sendChat} disabled={chatBusy}>
+                <button className="btn btn-primary" onClick={() => sendChat()} disabled={chatBusy}>
                   <Send size={14} /> {chatBusy ? '...' : 'Send'}
                 </button>
               </div>

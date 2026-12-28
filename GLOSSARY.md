@@ -47,3 +47,17 @@ _Avoid_: Face record, person entry
 **Search Resource Database**:
 The persistent, self-expanding catalog of web domains, archives, Gopher servers, and Archie indexes that Aether queries during OSINT and image searches and automatically grows as it follows leads to new sources.
 _Avoid_: Bookmarks, crawl list, places-to-search list
+
+### Memory & Tooling
+
+**Obsidian Vault**:
+A user-selected local folder of Markdown notes (`.md` with YAML frontmatter and `[[wikilinks]]`) that Aether reads and writes directly for automatic session logging (`Aether/Logs/`), long-term AI memory (`Aether/Memory/`), and opt-in collection mirroring (`Aether/Collections/`).
+_Avoid_: Knowledge base, wiki folder, note store
+
+**MCP Server**:
+An external Model Context Protocol tool server (local `stdio` or remote Streamable HTTP/SSE) configured in Aether's unified Plugins panel so OpenAI, Claude, and local models can discover and invoke external tools.
+_Avoid_: Extension script, custom action, tool backend
+
+**Provider Profile**:
+A saved LLM backend configuration (OpenAI, Anthropic/Claude, or Local/Custom) stored in `setup_config.json` and selectable per section in `section_models.json`.
+_Avoid_: API slot, model preset

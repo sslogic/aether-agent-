@@ -12,6 +12,18 @@ import { createModelDownloadManager } from './model-downloads.mjs';
 import { createMediaJobManager } from './media-jobs.mjs';
 import { loadSearchResources, saveSearchResources, runOsintCrawl } from './osint-engine.mjs';
 import { ensureUserAetherFolders, syncCollectionToUserDocs } from './user-files.mjs';
+import { providerChatCompletion, readSetupConfig } from './providers.mjs';
+import {
+  OBSIDIAN_TOOLS,
+  getObsidianConfig,
+  appendSessionLog,
+  searchVaultNotes,
+  readVaultNote,
+  writeMemoryNote,
+  mirrorCollectionToObsidian,
+  executeObsidianTool,
+} from './obsidian-memory.mjs';
+import { createMcpManager, normalizeMcpServersList, exportMcpServersJson } from './mcp-client.mjs';
 import {
   getLlamaStatus,
   updateLlamaConfig,
@@ -69,8 +81,21 @@ const DEFAULT_SECTION_MODELS = {
   video: { provider: 'c-test', endpoint: 'http://127.0.0.1:7861', model: 'Wan-2.1-1.3B-GGUF-Q4' },
 };
 
-const store = createStore(DATA_DIR, { onCollectionWrite: syncCollectionToUserDocs });
+const store = createStore(DATA_DIR, {
+  onCollectionWrite: (name, data) => {
+    syncCollectionToUserDocs(name, data);
+    const obs = getObsidianConfig(readSetupConfig());
+    if (obs.enabled && obs.mirrorCollections) {
+      try {
+        mirrorCollectionToObsidian({ vaultPath: obs.vaultPath, name, data });
+      } catch {
+        // ignore obsidian mirror error
+      }
+    }
+  },
+});
 const { readJson, writeJson } = store;
+const mcpManager = createMcpManager({ getServers: () => store.getCollection('mcp_servers') });
 
 const sshTunnel = createSshTunnelManager();
 const modelDownloads = createModelDownloadManager({ modelsDir: MODELS_DIR });
@@ -176,21 +201,163 @@ app.post('/api/face/arcface', (req, res) => {
 
 app.post('/api/llama/chat', async (req, res) => {
   try {
-    const { section, messages, temperature } = req.body || {};
+    const {
+      section = 'chat',
+      messages = [],
+      temperature,
+      provider: reqProvider,
+      model: reqModel,
+      endpoint: reqEndpoint,
+      useObsidianMemory = true,
+      useMcpTools = true,
+      approvedToolCallIds = [],
+      approveAllTools = false,
+    } = req.body || {};
     const sectionModels = readJson('section_models', DEFAULT_SECTION_MODELS);
     const cfg = sectionModels[section] || sectionModels.chat;
-    const reply = await chatCompletion({
-      endpoint: cfg.endpoint,
-      model: cfg.model,
-      messages,
-      temperature,
-      section,
+    const setupCfg = readSetupConfig();
+    const obsCfg = getObsidianConfig(setupCfg);
+
+    const provider = reqProvider || cfg.provider;
+    const model = reqModel || cfg.model;
+    const endpoint = reqEndpoint || cfg.endpoint;
+
+    // 1. Passive Obsidian memory injection
+    const workingMessages = Array.isArray(messages) ? [...messages] : [];
+    const lastUserMsg = [...workingMessages].reverse().find((m) => m.role === 'user')?.content || '';
+    let injectedMemories = [];
+    if (useObsidianMemory && obsCfg.enabled && obsCfg.memoryEnabled && typeof lastUserMsg === 'string' && lastUserMsg.trim()) {
+      injectedMemories = searchVaultNotes({ vaultPath: obsCfg.vaultPath, query: lastUserMsg, limit: 4 });
+      if (injectedMemories.length > 0) {
+        const memBlock = injectedMemories
+          .map((m) => `### [[${m.title}]] (${m.relPath})\n${m.snippet}`)
+          .join('\n\n');
+        workingMessages.unshift({
+          role: 'system',
+          content: `Relevant notes from the user's Obsidian Vault (use as enhanced memory when helpful):\n\n${memBlock}`,
+        });
+      }
+    }
+
+    // 2. Gather active tools (Obsidian built-ins + enabled MCP servers)
+    const activeTools = [];
+    if (useMcpTools) {
+      if (obsCfg.enabled) activeTools.push(...OBSIDIAN_TOOLS);
+      const mcpTools = await mcpManager.listAllTools();
+      activeTools.push(...mcpTools);
+    }
+    const toolMap = new Map(activeTools.map((t) => [t.name, t]));
+    const approvedSet = new Set(Array.isArray(approvedToolCallIds) ? approvedToolCallIds : []);
+
+    // 3. Tool-calling loop (max 5 turns)
+    const toolTraces = [];
+    let finalResult = { content: '', toolCalls: [], provider, model };
+    for (let step = 0; step < 5; step++) {
+      finalResult = await providerChatCompletion({
+        provider,
+        endpoint,
+        model,
+        messages: workingMessages,
+        tools: activeTools,
+        temperature,
+        section,
+        setupConfig: setupCfg,
+      });
+
+      if (!finalResult.toolCalls || finalResult.toolCalls.length === 0) break;
+
+      // Check approval policy
+      const unapproved = finalResult.toolCalls.filter((tc) => {
+        const def = toolMap.get(tc.name);
+        if (!def) return false;
+        return def.requiresApproval && !approveAllTools && !approvedSet.has(tc.id);
+      });
+
+      if (unapproved.length > 0) {
+        return res.json({
+          reply: finalResult.content || '',
+          model: finalResult.model,
+          provider: finalResult.provider,
+          endpoint,
+          pendingApprovals: unapproved.map((tc) => ({
+            id: tc.id,
+            name: tc.name,
+            serverName: toolMap.get(tc.name)?.serverName || 'obsidian',
+            arguments: tc.arguments,
+          })),
+          toolTraces,
+          memoriesUsed: injectedMemories,
+        });
+      }
+
+      workingMessages.push({
+        role: 'assistant',
+        content: finalResult.content || '',
+        tool_calls: finalResult.toolCalls,
+      });
+
+      for (const tc of finalResult.toolCalls) {
+        const def = toolMap.get(tc.name);
+        let toolOutput;
+        let status = 'ok';
+        try {
+          if (tc.name.startsWith('obsidian_')) {
+            toolOutput = executeObsidianTool(obsCfg.vaultPath, tc.name, tc.arguments);
+          } else if (tc.name.startsWith('mcp__')) {
+            toolOutput = await mcpManager.callTool(tc.name, tc.arguments);
+          } else {
+            throw new Error(`Unknown tool: ${tc.name}`);
+          }
+        } catch (err) {
+          status = `error: ${err.message}`;
+          toolOutput = { ok: false, error: err.message };
+        }
+        toolTraces.push({
+          id: tc.id,
+          name: tc.name,
+          source: def?.serverName || 'obsidian',
+          arguments: tc.arguments,
+          status,
+        });
+        workingMessages.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          content: typeof toolOutput === 'string' ? toolOutput : JSON.stringify(toolOutput),
+        });
+      }
+    }
+
+    // 4. Automatic Obsidian session logging
+    let logInfo = null;
+    if (obsCfg.enabled && obsCfg.autoLog) {
+      try {
+        logInfo = appendSessionLog({
+          vaultPath: obsCfg.vaultPath,
+          section,
+          provider: finalResult.provider,
+          model: finalResult.model,
+          userPrompt: typeof lastUserMsg === 'string' ? lastUserMsg : '',
+          assistantReply: finalResult.content,
+          toolTraces,
+        });
+      } catch {
+        // ignore log write failure
+      }
+    }
+
+    res.json({
+      reply: finalResult.content,
+      model: finalResult.model,
+      provider: finalResult.provider,
+      endpoint,
+      toolTraces,
+      memoriesUsed: injectedMemories,
+      obsidianLog: logInfo,
     });
-    res.json({ reply, model: cfg.model, endpoint: cfg.endpoint });
   } catch (err) {
     res.status(502).json({
       error: err.message,
-      hint: 'Make sure llama-server (or Ollama / LM Studio) is running on the configured endpoint.',
+      hint: 'Check your provider API key (OpenAI / Anthropic) or ensure llama-server is running on the configured endpoint.',
     });
   }
 });
@@ -701,6 +868,96 @@ app.post('/api/media/generate', async (req, res) => {
   const result = await mediaJobs.startGenerate(req.body || {});
   if (result.error) return res.status(result.status || 400).json({ error: result.error });
   res.json(result);
+});
+
+// Obsidian Vault Logging & Memory API
+app.get('/api/obsidian/status', (_req, res) => {
+  const cfg = getObsidianConfig(readSetupConfig());
+  res.json(cfg);
+});
+
+app.post('/api/obsidian/search', (req, res) => {
+  const cfg = getObsidianConfig(readSetupConfig());
+  if (!cfg.enabled) return res.status(400).json({ error: 'Obsidian vault path is not configured or does not exist.' });
+  const { query = '', limit = 5 } = req.body || {};
+  res.json({ results: searchVaultNotes({ vaultPath: cfg.vaultPath, query, limit }) });
+});
+
+app.post('/api/obsidian/read', (req, res) => {
+  try {
+    const cfg = getObsidianConfig(readSetupConfig());
+    const note = readVaultNote({ vaultPath: cfg.vaultPath, relPath: req.body?.path || '' });
+    res.json(note);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/obsidian/memory', (req, res) => {
+  try {
+    const cfg = getObsidianConfig(readSetupConfig());
+    const saved = writeMemoryNote({
+      vaultPath: cfg.vaultPath,
+      title: req.body?.title || 'Memory',
+      content: req.body?.content || '',
+      tags: req.body?.tags || [],
+    });
+    res.json({ ok: true, ...saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Unified MCP Client & Plugins API
+app.get('/api/mcp/servers', (_req, res) => {
+  const servers = normalizeMcpServersList(store.getCollection('mcp_servers'));
+  res.json({ servers, exportJson: exportMcpServersJson(servers) });
+});
+
+app.post('/api/mcp/servers', (req, res) => {
+  const servers = normalizeMcpServersList(req.body?.servers ?? req.body);
+  store.setCollection('mcp_servers', servers);
+  mcpManager.closeAll();
+  res.json({ ok: true, servers, exportJson: exportMcpServersJson(servers) });
+});
+
+app.post('/api/mcp/import', (req, res) => {
+  const imported = normalizeMcpServersList(req.body);
+  if (imported.length === 0) return res.status(400).json({ error: 'No valid mcpServers found in JSON.' });
+  const existing = normalizeMcpServersList(store.getCollection('mcp_servers'));
+  const byName = new Map(existing.map((s) => [s.name, s]));
+  for (const s of imported) byName.set(s.name, s);
+  const merged = Array.from(byName.values());
+  store.setCollection('mcp_servers', merged);
+  mcpManager.closeAll();
+  res.json({ ok: true, servers: merged, exportJson: exportMcpServersJson(merged) });
+});
+
+app.post('/api/mcp/test', async (req, res) => {
+  const result = await mcpManager.testServer(req.body || {});
+  res.json(result);
+});
+
+app.get('/api/mcp/tools', async (_req, res) => {
+  const mcpTools = await mcpManager.listAllTools();
+  const obsCfg = getObsidianConfig(readSetupConfig());
+  const tools = [...(obsCfg.enabled ? OBSIDIAN_TOOLS : []), ...mcpTools];
+  res.json({ tools });
+});
+
+app.post('/api/mcp/call', async (req, res) => {
+  try {
+    const { name, arguments: args = {} } = req.body || {};
+    if (!name) return res.status(400).json({ error: 'Tool name is required.' });
+    if (name.startsWith('obsidian_')) {
+      const obsCfg = getObsidianConfig(readSetupConfig());
+      return res.json({ ok: true, result: executeObsidianTool(obsCfg.vaultPath, name, args) });
+    }
+    const result = await mcpManager.callTool(name, args);
+    res.json({ ok: true, result });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
 });
 
 const PORT = Number(process.env.PORT || 3141);
