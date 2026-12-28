@@ -606,25 +606,45 @@ app.post('/api/setup/config', (req, res) => {
   res.json({ ok: true, config: next });
 });
 
+const PREFERRED_GGUF_QUANTS = ['Q4_K_M', 'IQ4_XS', 'Q4_K_S', 'IQ4_NL', 'Q5_K_M', 'Q3_K_M', 'IQ3_M', 'IQ3_S', 'Q6_K', 'Q8_0'];
+
+function pickBestGgufQuant(siblings) {
+  if (!Array.isArray(siblings)) return null;
+  const found = [];
+  for (const s of siblings) {
+    const name = String(s?.rfilename || '');
+    if (!name.toLowerCase().endsWith('.gguf') || /mmproj/i.test(name)) continue;
+    const match = name.match(/(?:^|[-_.])((?:I?Q\d(?:_[A-Z0-9]+)*)|(?:B?F16))(?=[-_.]|\.gguf)/i);
+    if (match) {
+      const q = match[1].toUpperCase();
+      if (!found.includes(q)) found.push(q);
+    }
+  }
+  return PREFERRED_GGUF_QUANTS.find((p) => found.includes(p)) || found[0] || null;
+}
+
 app.get('/api/colab/search-hf', async (req, res) => {
   const q = String(req.query.q || '').trim();
   const uncensored = req.query.uncensored === '1';
   const query = [q, uncensored && !/uncensored|abliterated/i.test(q) ? 'abliterated' : ''].filter(Boolean).join(' ') || 'gguf';
   try {
-    const url = `https://huggingface.co/api/models?search=${encodeURIComponent(query)}&filter=gguf&sort=downloads&direction=-1&limit=18`;
+    const url = `https://huggingface.co/api/models?search=${encodeURIComponent(query)}&filter=gguf&sort=downloads&direction=-1&limit=18&full=true`;
     const r = await fetch(url, { headers: { 'User-Agent': 'AetherStudio/1.0' } });
     if (!r.ok) throw new Error(`Hugging Face API returned ${r.status}`);
     const list = await r.json();
-    const models = (Array.isArray(list) ? list : []).map((m) => ({
-      id: `hf.co/${m.id}`,
-      repoId: m.id,
-      name: m.id.split('/').pop() || m.id,
-      downloads: m.downloads || 0,
-      likes: m.likes || 0,
-      gated: Boolean(m.gated),
-      uncensored: /abliterat|uncensor|lexi|cydonia|magnum|stheno|wayfarer|dolphin|lorablated/i.test(m.id),
-      supportsTools: /qwen|deepseek|llama-3|mistral|hermes|tool/i.test(m.id),
-    }));
+    const models = (Array.isArray(list) ? list : []).map((m) => {
+      const quant = pickBestGgufQuant(m.siblings);
+      return {
+        id: quant ? `hf.co/${m.id}:${quant}` : `hf.co/${m.id}`,
+        repoId: m.id,
+        name: m.id.split('/').pop() || m.id,
+        downloads: m.downloads || 0,
+        likes: m.likes || 0,
+        gated: Boolean(m.gated),
+        uncensored: /abliterat|uncensor|lexi|cydonia|magnum|stheno|wayfarer|dolphin|lorablated/i.test(m.id),
+        supportsTools: /qwen|deepseek|llama-3|mistral|hermes|tool/i.test(m.id),
+      };
+    });
     res.json({ models });
   } catch (err) {
     res.status(500).json({ error: err.message, models: [] });
